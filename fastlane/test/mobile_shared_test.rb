@@ -241,6 +241,8 @@ class MobileSharedFastlaneTest < Minitest::Test
     pilot_call = ctx.calls.find { |name, _| name == :pilot }[1]
     assert_equal @ipa_path, pilot_call[:ipa]
     assert_equal ["Internal Testers"], pilot_call[:groups]
+    assert_equal false, pilot_call[:distribute_external]
+    assert_equal false, pilot_call[:submit_beta_review]
   end
 
   def test_android_lookup_build_number_uses_context_and_does_not_swallow_no_method_error

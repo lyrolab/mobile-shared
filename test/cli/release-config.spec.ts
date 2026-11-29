@@ -14,6 +14,7 @@ describe("validateMobileReleaseConfig", () => {
             bundleIdentifier: "com.example.app.preview",
             scheme: "ExampleAppPreview",
             workspace: "ios/ExampleAppPreview.xcworkspace",
+            waitForProcessing: true,
           },
           android: {
             applicationId: "com.example.app.preview",
@@ -25,7 +26,26 @@ describe("validateMobileReleaseConfig", () => {
 
     expect(config.outputDir).toBe("build/releases")
     expect(config.channels.preview?.ios?.uploader).toBe("pilot")
+    expect(config.channels.preview?.ios?.waitForProcessing).toBe(true)
     expect(config.channels.preview?.android?.gradleTask).toBe("bundleRelease")
+  })
+
+  it("rejects non-boolean waitForProcessing on iOS channel config", () => {
+    expect(() =>
+      validateMobileReleaseConfig({
+        appName: "ExampleApp",
+        channels: {
+          preview: {
+            ios: {
+              bundleIdentifier: "com.example.app.preview",
+              scheme: "ExampleAppPreview",
+              workspace: "ios/ExampleAppPreview.xcworkspace",
+              waitForProcessing: "yes",
+            },
+          },
+        },
+      }),
+    ).toThrow(/waitForProcessing.*boolean/i)
   })
 
   it("rejects EAS / expo.dev cloud fields", () => {

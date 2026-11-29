@@ -221,6 +221,8 @@ module MobileShared
       pilot_params = {
         ipa: ipa_path,
         api_key: api_key,
+        distribute_external: false,
+        submit_beta_review: false,
         skip_waiting_for_build_processing: skip_waiting_for_build_processing
       }
       pilot_params[:app_identifier] = bundle_identifier if bundle_identifier

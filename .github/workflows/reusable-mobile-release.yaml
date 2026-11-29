@@ -62,6 +62,11 @@ on:
         type: boolean
         required: false
         default: true
+      artifact-run-id:
+        description: "Optional GitHub Actions run ID from a previous build-only run to submit its verified artifacts without rebuilding (requires submit: true)."
+        type: string
+        required: false
+        default: ""
       config-path:
         description: "Optional path to mobile-release.config.json (relative to working-directory)."
         type: string
@@ -136,6 +141,10 @@ on:
         description: "Optional Sentry auth token for native/JS symbol uploads during build."
         required: false
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   android:
     name: Android Release (${{ inputs.profile }})
@@ -152,6 +161,8 @@ jobs:
         env:
           RELEASE_PROFILE: ${{ inputs.profile }}
           RELEASE_PLATFORM: ${{ inputs.platform }}
+          RELEASE_SUBMIT: ${{ inputs.submit }}
+          RELEASE_ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
           RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
           RELEASE_EXTRA_ENV: ${{ inputs.extra-env }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.android-keystore-base64 }}
@@ -172,6 +183,17 @@ jobs:
             exit 1
           fi
 
+          if [[ -n "$RELEASE_ARTIFACT_RUN_ID" ]]; then
+            if [[ ! "$RELEASE_ARTIFACT_RUN_ID" =~ ^[0-9]+$ ]]; then
+              echo "::error::Invalid artifact-run-id '$RELEASE_ARTIFACT_RUN_ID'. Expected a numeric GitHub Actions run ID."
+              exit 1
+            fi
+            if [[ "$RELEASE_SUBMIT" != "true" ]]; then
+              echo "::error::artifact-run-id requires submit=true."
+              exit 1
+            fi
+          fi
+
           if [[ -n "$RELEASE_ENV_NAME" && ! "$RELEASE_ENV_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
             echo "::error::Invalid env-var-name '$RELEASE_ENV_NAME'."
             exit 1
@@ -188,7 +210,13 @@ jobs:
             done <<< "$RELEASE_EXTRA_ENV"
           fi
 
-          for var_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD PLAY_SERVICE_ACCOUNT_JSON; do
+          if [[ -n "$RELEASE_ARTIFACT_RUN_ID" ]]; then
+            required_secrets=(PLAY_SERVICE_ACCOUNT_JSON)
+          else
+            required_secrets=(ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD PLAY_SERVICE_ACCOUNT_JSON)
+          fi
+
+          for var_name in "${required_secrets[@]}"; do
             if [[ -z "${!var_name:-}" ]]; then
               echo "::error::Missing required Android secret for $var_name."
               exit 1
@@ -269,12 +297,14 @@ jobs:
           cache-dependency-path: ${{ steps.toolchain.outputs.lockfile-path }}
 
       - name: Setup JDK
+        if: inputs.artifact-run-id == ''
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: ${{ inputs.java-version }}
 
       - name: Setup Android SDK
+        if: inputs.artifact-run-id == ''
         uses: android-actions/setup-android@v3
 
       - name: Setup Ruby
@@ -307,6 +337,7 @@ jobs:
         id: android-creds
         shell: bash
         env:
+          RELEASE_ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.android-keystore-base64 }}
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.play-service-account-json }}
         run: |
@@ -315,13 +346,16 @@ jobs:
           mkdir -p "$secrets_dir"
           chmod 700 "$secrets_dir"
 
-          keystore_path="${secrets_dir}/release.keystore"
-          node -e '
-            const fs = require("node:fs");
-            const raw = (process.env.ANDROID_KEYSTORE_BASE64 || "").replace(/\s+/g, "");
-            fs.writeFileSync(process.argv[1], Buffer.from(raw, "base64"));
-          ' "$keystore_path"
-          chmod 600 "$keystore_path"
+          keystore_path=""
+          if [[ -z "$RELEASE_ARTIFACT_RUN_ID" ]]; then
+            keystore_path="${secrets_dir}/release.keystore"
+            node -e '
+              const fs = require("node:fs");
+              const raw = (process.env.ANDROID_KEYSTORE_BASE64 || "").replace(/\s+/g, "");
+              fs.writeFileSync(process.argv[1], Buffer.from(raw, "base64"));
+            ' "$keystore_path"
+            chmod 600 "$keystore_path"
+          fi
 
           play_json_path="${secrets_dir}/play-service-account.json"
           node -e '
@@ -341,12 +375,54 @@ jobs:
             echo "play-json-path=${play_json_path}"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Download verified Android build artifact
+        if: inputs.artifact-run-id != ''
+        id: android-artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PROFILE: ${{ inputs.profile }}
+          ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
+        run: |
+          set -euo pipefail
+          dl_dir="${RUNNER_TEMP}/mobile-release-artifact-android-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$dl_dir"
+
+          artifact_name="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${ARTIFACT_RUN_ID}/artifacts" | node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(0, "utf8"));
+            const prefix = process.argv[1];
+            const matches = (data.artifacts || [])
+              .filter((a) => !a.expired && typeof a.name === "string" && a.name.startsWith(prefix))
+              .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+            const latest = matches[matches.length - 1];
+            if (latest) process.stdout.write(latest.name);
+          ' "mobile-release-${RELEASE_PROFILE}-android-")"
+          if [[ -z "$artifact_name" ]]; then
+            echo "::error::No unexpired ${RELEASE_PROFILE} android build artifact found in run ${ARTIFACT_RUN_ID}."
+            exit 1
+          fi
+
+          gh run download "$ARTIFACT_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact_name" --dir "$dl_dir"
+          manifest_path="${dl_dir}/${RELEASE_PROFILE}/release-manifest.json"
+          if [[ ! -f "$manifest_path" ]]; then
+            echo "::error::Downloaded artifact '${artifact_name}' does not contain ${RELEASE_PROFILE}/release-manifest.json."
+            exit 1
+          fi
+
+          {
+            echo "dir=${dl_dir}"
+            echo "manifest-path=${manifest_path}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Run Android release
         shell: bash
         working-directory: ${{ inputs.working-directory }}
         env:
           RELEASE_PROFILE: ${{ inputs.profile }}
           RELEASE_SUBMIT: ${{ inputs.submit }}
+          RELEASE_ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
+          RELEASE_ARTIFACT_MANIFEST: ${{ steps.android-artifact.outputs.manifest-path }}
           RELEASE_CONFIG_PATH: ${{ inputs.config-path }}
           RELEASE_ANDROID_TRACK: ${{ inputs.android-track }}
           RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
@@ -363,7 +439,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ "$RELEASE_SUBMIT" == "true" ]]; then
+          if [[ -n "$RELEASE_ARTIFACT_RUN_ID" ]]; then
+            args=(release submit --channel "$RELEASE_PROFILE" --platform android --manifest "$RELEASE_ARTIFACT_MANIFEST")
+            if [[ -n "$RELEASE_ANDROID_TRACK" ]]; then
+              args+=(--android-track "$RELEASE_ANDROID_TRACK")
+            fi
+          elif [[ "$RELEASE_SUBMIT" == "true" ]]; then
             args=(release --channel "$RELEASE_PROFILE" --platform android)
             if [[ -n "$RELEASE_ANDROID_TRACK" ]]; then
               args+=(--android-track "$RELEASE_ANDROID_TRACK")
@@ -398,7 +479,7 @@ jobs:
         if: inputs.submit == false
         uses: actions/upload-artifact@v4
         with:
-          name: mobile-release-${{ inputs.profile }}-android-${{ github.run_id }}
+          name: mobile-release-${{ inputs.profile }}-android-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ inputs.working-directory }}/build/releases
           if-no-files-found: warn
           retention-days: 7
@@ -408,10 +489,14 @@ jobs:
         shell: bash
         env:
           SECRETS_DIR: ${{ steps.android-creds.outputs.secrets-dir }}
+          ARTIFACT_DIR: ${{ steps.android-artifact.outputs.dir }}
         run: |
           set -euo pipefail
           if [[ -n "$SECRETS_DIR" && -d "$SECRETS_DIR" ]]; then
             rm -rf "$SECRETS_DIR"
+          fi
+          if [[ -n "$ARTIFACT_DIR" && -d "$ARTIFACT_DIR" ]]; then
+            rm -rf "$ARTIFACT_DIR"
           fi
 
   ios:
@@ -429,6 +514,8 @@ jobs:
         env:
           RELEASE_PROFILE: ${{ inputs.profile }}
           RELEASE_PLATFORM: ${{ inputs.platform }}
+          RELEASE_SUBMIT: ${{ inputs.submit }}
+          RELEASE_ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
           RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
           RELEASE_EXTRA_ENV: ${{ inputs.extra-env }}
           RELEASE_IOS_UPLOADER: ${{ inputs.ios-uploader }}
@@ -447,6 +534,17 @@ jobs:
           if [[ "$RELEASE_PLATFORM" != "all" && "$RELEASE_PLATFORM" != "ios" && "$RELEASE_PLATFORM" != "android" ]]; then
             echo "::error::Invalid platform '$RELEASE_PLATFORM'. Expected 'all', 'ios', or 'android'."
             exit 1
+          fi
+
+          if [[ -n "$RELEASE_ARTIFACT_RUN_ID" ]]; then
+            if [[ ! "$RELEASE_ARTIFACT_RUN_ID" =~ ^[0-9]+$ ]]; then
+              echo "::error::Invalid artifact-run-id '$RELEASE_ARTIFACT_RUN_ID'. Expected a numeric GitHub Actions run ID."
+              exit 1
+            fi
+            if [[ "$RELEASE_SUBMIT" != "true" ]]; then
+              echo "::error::artifact-run-id requires submit=true."
+              exit 1
+            fi
           fi
 
           if [[ -n "$RELEASE_ENV_NAME" && ! "$RELEASE_ENV_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
@@ -470,7 +568,13 @@ jobs:
             exit 1
           fi
 
-          for var_name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_CONTENT MATCH_PASSWORD; do
+          if [[ -n "$RELEASE_ARTIFACT_RUN_ID" ]]; then
+            required_secrets=(ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_CONTENT)
+          else
+            required_secrets=(ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_CONTENT MATCH_PASSWORD)
+          fi
+
+          for var_name in "${required_secrets[@]}"; do
             if [[ -z "${!var_name:-}" ]]; then
               echo "::error::Missing required iOS secret for $var_name."
               exit 1
@@ -559,6 +663,8 @@ jobs:
         id: ios-fastlane
         shell: bash
         working-directory: ${{ inputs.working-directory }}
+        env:
+          RELEASE_ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
         run: |
           set -euo pipefail
           if [[ -f "Gemfile" ]]; then
@@ -572,7 +678,7 @@ jobs:
             echo "fastlane-bin=fastlane" >> "$GITHUB_OUTPUT"
           fi
 
-          if ! command -v pod >/dev/null 2>&1; then
+          if [[ -z "$RELEASE_ARTIFACT_RUN_ID" ]] && ! command -v pod >/dev/null 2>&1; then
             gem install cocoapods --no-document
           fi
 
@@ -584,6 +690,7 @@ jobs:
         id: ios-creds
         shell: bash
         env:
+          RELEASE_ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
           ASC_KEY_ID: ${{ secrets.asc-key-id }}
           ASC_KEY_CONTENT: ${{ secrets.asc-key-content }}
           MATCH_DEPLOY_KEY: ${{ secrets.match-deploy-key }}
@@ -605,16 +712,20 @@ jobs:
           chmod 600 "$asc_key_path"
 
           ssh_cmd=""
-          if [[ -n "$MATCH_DEPLOY_KEY" ]]; then
-            deploy_key_path="${secrets_dir}/match_deploy_key"
-            printf '%s\n' "$MATCH_DEPLOY_KEY" > "$deploy_key_path"
-            chmod 600 "$deploy_key_path"
-            ssh_cmd="ssh -i ${deploy_key_path} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-          fi
+          keychain_name=""
+          keychain_password=""
+          if [[ -z "$RELEASE_ARTIFACT_RUN_ID" ]]; then
+            if [[ -n "$MATCH_DEPLOY_KEY" ]]; then
+              deploy_key_path="${secrets_dir}/match_deploy_key"
+              printf '%s\n' "$MATCH_DEPLOY_KEY" > "$deploy_key_path"
+              chmod 600 "$deploy_key_path"
+              ssh_cmd="ssh -i ${deploy_key_path} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+            fi
 
-          keychain_name="mobile_shared_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.keychain"
-          keychain_password="$(openssl rand -hex 24)"
-          echo "::add-mask::${keychain_password}"
+            keychain_name="mobile_shared_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.keychain"
+            keychain_password="$(openssl rand -hex 24)"
+            echo "::add-mask::${keychain_password}"
+          fi
 
           {
             echo "secrets-dir=${secrets_dir}"
@@ -624,12 +735,54 @@ jobs:
             echo "keychain-password=${keychain_password}"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Download verified iOS build artifact
+        if: inputs.artifact-run-id != ''
+        id: ios-artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PROFILE: ${{ inputs.profile }}
+          ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
+        run: |
+          set -euo pipefail
+          dl_dir="${RUNNER_TEMP}/mobile-release-artifact-ios-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$dl_dir"
+
+          artifact_name="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${ARTIFACT_RUN_ID}/artifacts" | node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(0, "utf8"));
+            const prefix = process.argv[1];
+            const matches = (data.artifacts || [])
+              .filter((a) => !a.expired && typeof a.name === "string" && a.name.startsWith(prefix))
+              .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+            const latest = matches[matches.length - 1];
+            if (latest) process.stdout.write(latest.name);
+          ' "mobile-release-${RELEASE_PROFILE}-ios-")"
+          if [[ -z "$artifact_name" ]]; then
+            echo "::error::No unexpired ${RELEASE_PROFILE} ios build artifact found in run ${ARTIFACT_RUN_ID}."
+            exit 1
+          fi
+
+          gh run download "$ARTIFACT_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact_name" --dir "$dl_dir"
+          manifest_path="${dl_dir}/${RELEASE_PROFILE}/release-manifest.json"
+          if [[ ! -f "$manifest_path" ]]; then
+            echo "::error::Downloaded artifact '${artifact_name}' does not contain ${RELEASE_PROFILE}/release-manifest.json."
+            exit 1
+          fi
+
+          {
+            echo "dir=${dl_dir}"
+            echo "manifest-path=${manifest_path}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Run iOS release
         shell: bash
         working-directory: ${{ inputs.working-directory }}
         env:
           RELEASE_PROFILE: ${{ inputs.profile }}
           RELEASE_SUBMIT: ${{ inputs.submit }}
+          RELEASE_ARTIFACT_RUN_ID: ${{ inputs.artifact-run-id }}
+          RELEASE_ARTIFACT_MANIFEST: ${{ steps.ios-artifact.outputs.manifest-path }}
           RELEASE_CONFIG_PATH: ${{ inputs.config-path }}
           RELEASE_IOS_UPLOADER: ${{ inputs.ios-uploader }}
           RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
@@ -651,7 +804,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [[ "$RELEASE_SUBMIT" == "true" ]]; then
+          if [[ -n "$RELEASE_ARTIFACT_RUN_ID" ]]; then
+            args=(release submit --channel "$RELEASE_PROFILE" --platform ios --manifest "$RELEASE_ARTIFACT_MANIFEST")
+            if [[ -n "$RELEASE_IOS_UPLOADER" ]]; then
+              args+=(--ios-uploader "$RELEASE_IOS_UPLOADER")
+            fi
+          elif [[ "$RELEASE_SUBMIT" == "true" ]]; then
             args=(release --channel "$RELEASE_PROFILE" --platform ios)
             if [[ -n "$RELEASE_IOS_UPLOADER" ]]; then
               args+=(--ios-uploader "$RELEASE_IOS_UPLOADER")
@@ -686,7 +844,7 @@ jobs:
         if: inputs.submit == false
         uses: actions/upload-artifact@v4
         with:
-          name: mobile-release-${{ inputs.profile }}-ios-${{ github.run_id }}
+          name: mobile-release-${{ inputs.profile }}-ios-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ inputs.working-directory }}/build/releases
           if-no-files-found: warn
           retention-days: 7
@@ -696,6 +854,7 @@ jobs:
         shell: bash
         env:
           SECRETS_DIR: ${{ steps.ios-creds.outputs.secrets-dir }}
+          ARTIFACT_DIR: ${{ steps.ios-artifact.outputs.dir }}
           KEYCHAIN_NAME: ${{ steps.ios-creds.outputs.keychain-name }}
         run: |
           set -euo pipefail
@@ -708,4 +867,7 @@ jobs:
 
           if [[ -n "$SECRETS_DIR" && -d "$SECRETS_DIR" ]]; then
             rm -rf "$SECRETS_DIR"
+          fi
+          if [[ -n "$ARTIFACT_DIR" && -d "$ARTIFACT_DIR" ]]; then
+            rm -rf "$ARTIFACT_DIR"
           fi

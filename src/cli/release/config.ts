@@ -29,6 +29,7 @@ export interface IosChannelReleaseConfig {
   matchType?: "appstore" | "adhoc" | "development" | "enterprise"
   exportMethod?: "app-store" | "ad-hoc" | "development" | "enterprise"
   uploader?: IosUploader
+  waitForProcessing?: boolean
   testflightGroups?: string[]
   outputName?: string
 }
@@ -132,6 +133,11 @@ export function validateMobileReleaseConfig(raw: unknown): MobileReleaseConfig {
           `Invalid mobile release config: "channels.${name}.ios.uploader" must be "pilot" or "altool".`,
         )
       }
+      if (iosRaw.waitForProcessing !== undefined && typeof iosRaw.waitForProcessing !== "boolean") {
+        throw new Error(
+          `Invalid mobile release config: "channels.${name}.ios.waitForProcessing" must be a boolean.`,
+        )
+      }
       parsedChannel.ios = {
         bundleIdentifier: assertNonEmptyString(
           iosRaw.bundleIdentifier,
@@ -149,6 +155,7 @@ export function validateMobileReleaseConfig(raw: unknown): MobileReleaseConfig {
           (iosRaw.exportMethod as IosChannelReleaseConfig["exportMethod"] | undefined) ??
           "app-store",
         uploader,
+        waitForProcessing: iosRaw.waitForProcessing,
         testflightGroups: Array.isArray(iosRaw.testflightGroups)
           ? iosRaw.testflightGroups.map((g, i) =>
               assertNonEmptyString(g, `channels.${name}.ios.testflightGroups[${i}]`),
