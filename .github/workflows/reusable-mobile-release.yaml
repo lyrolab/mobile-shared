@@ -274,9 +274,11 @@ jobs:
           ' "$play_json_path"
           chmod 600 "$play_json_path"
 
-          echo "secrets-dir=${secrets_dir}" >> "$GITHUB_OUTPUT"
-          echo "keystore-path=${keystore_path}" >> "$GITHUB_OUTPUT"
-          echo "play-json-path=${play_json_path}" >> "$GITHUB_OUTPUT"
+          {
+            echo "secrets-dir=${secrets_dir}"
+            echo "keystore-path=${keystore_path}"
+            echo "play-json-path=${play_json_path}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Run Android release
         shell: bash
@@ -479,11 +481,13 @@ jobs:
           keychain_password="$(openssl rand -hex 24)"
           echo "::add-mask::${keychain_password}"
 
-          echo "secrets-dir=${secrets_dir}" >> "$GITHUB_OUTPUT"
-          echo "asc-key-path=${asc_key_path}" >> "$GITHUB_OUTPUT"
-          echo "git-ssh-command=${ssh_cmd}" >> "$GITHUB_OUTPUT"
-          echo "keychain-name=${keychain_name}" >> "$GITHUB_OUTPUT"
-          echo "keychain-password=${keychain_password}" >> "$GITHUB_OUTPUT"
+          {
+            echo "secrets-dir=${secrets_dir}"
+            echo "asc-key-path=${asc_key_path}"
+            echo "git-ssh-command=${ssh_cmd}"
+            echo "keychain-name=${keychain_name}"
+            echo "keychain-password=${keychain_password}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Run iOS release
         shell: bash
