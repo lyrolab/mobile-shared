@@ -24,6 +24,7 @@ export interface ReleaseSubmitOptions {
   platform?: TargetPlatform
   configPath?: string
   manifestPath?: string
+  expectedCommitSha?: string
   iosUploader?: IosUploader
   androidTrack?: string
   changelog?: string
@@ -109,13 +110,14 @@ export async function runReleaseSubmit(
   const manifestPath = resolve(cwd, options.manifestPath ?? defaultManifestPath)
   const manifest = await readReleaseManifest(manifestPath)
 
-  // Always enforce cross-channel, identifier, and exact SHA-256 integrity guards before uploading.
+  // Always enforce cross-channel, commit, identifier, and exact SHA-256 integrity guards before uploading.
   await assertManifestReadyForSubmit({
     manifest,
     manifestPath,
     targetChannel: channel,
     channelConfig,
     platforms,
+    expectedCommitSha: options.expectedCommitSha?.trim() || undefined,
     verifyArtifactSha: true,
   })
 

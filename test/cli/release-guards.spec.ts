@@ -157,6 +157,47 @@ describe("release safety guards", () => {
     })
   })
 
+  it("blocks commit mismatch when expectedCommitSha is provided", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "mobile-shared-commit-"))
+    tempDirs.push(dir)
+    const ipaPath = join(dir, "ExampleApp.ipa")
+    await writeFile(ipaPath, "ipa-bytes")
+    const sha = await computeFileSha256(ipaPath)
+
+    const manifest: ReleaseManifest = {
+      schemaVersion: 1,
+      appName: "ExampleApp",
+      channel: "production",
+      gitCommitSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      gitBranch: "main",
+      createdAt: "2026-11-29T12:00:00.000Z",
+      artifacts: {
+        ios: {
+          path: ipaPath,
+          sha256: sha,
+          sizeBytes: 9,
+          bundleIdentifier: "com.example.app",
+          buildNumber: 12,
+          exportMethod: "app-store",
+          uploader: "pilot",
+        },
+      },
+    }
+
+    await expect(
+      assertManifestReadyForSubmit({
+        manifest,
+        targetChannel: "production",
+        channelConfig: productionChannel,
+        platforms: ["ios"],
+        expectedCommitSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      }),
+    ).rejects.toMatchObject({
+      name: "ReleaseGuardError",
+      code: "COMMIT_MISMATCH",
+    })
+  })
+
   it("enforces monotonic store build numbers", () => {
     expect(() => assertMonotonicBuildNumber(41, 41, { platform: "ios" })).toThrow(ReleaseGuardError)
 

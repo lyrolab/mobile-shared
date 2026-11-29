@@ -162,6 +162,7 @@ Release options (build / submit / combined):
   --allow-non-monotonic        Allow build number <= store latest (build)
   --ios-uploader <pilot|altool> Override iOS uploader (submit / combined)
   --android-track <track>      Override Google Play track (submit / combined)
+  --expected-commit <sha>      Require manifest gitCommitSha to match commit SHA (submit)
   --changelog <text>           Release changelog (submit / combined)
   --verify-command <cmd>       Shell command run between build and submit (combined only)
   --env <KEY=VALUE>            Extra env var (repeatable)
@@ -354,6 +355,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
           platform: { type: "string" },
           config: { type: "string" },
           manifest: { type: "string" },
+          "expected-commit": { type: "string" },
           "ios-uploader": { type: "string" },
           "android-track": { type: "string" },
           changelog: { type: "string" },
@@ -375,6 +377,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
           platform: parseTargetPlatform(values.platform),
           configPath: values.config,
           manifestPath: values.manifest,
+          expectedCommitSha: values["expected-commit"],
           iosUploader: parseIosUploader(values["ios-uploader"]),
           androidTrack: values["android-track"],
           changelog: values.changelog,

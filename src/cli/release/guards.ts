@@ -7,6 +7,7 @@ import { computeFileSha256, resolveArtifactPath, type ReleaseManifest } from "./
 export class ReleaseGuardError extends Error {
   readonly code:
     | "CROSS_CHANNEL_PROMOTION"
+    | "COMMIT_MISMATCH"
     | "IDENTIFIER_MISMATCH"
     | "MISSING_ARTIFACT_RECORD"
     | "ARTIFACT_NOT_FOUND"
@@ -42,6 +43,7 @@ export async function assertManifestReadyForSubmit(params: {
   targetChannel: string
   channelConfig: ChannelReleaseConfig
   platforms: ConcretePlatform[]
+  expectedCommitSha?: string
   verifyArtifactSha?: boolean
 }): Promise<void> {
   const {
@@ -50,6 +52,7 @@ export async function assertManifestReadyForSubmit(params: {
     targetChannel,
     channelConfig,
     platforms,
+    expectedCommitSha,
     verifyArtifactSha = true,
   } = params
 
@@ -57,6 +60,13 @@ export async function assertManifestReadyForSubmit(params: {
     throw new ReleaseGuardError(
       "CROSS_CHANNEL_PROMOTION",
       `Cross-channel promotion is forbidden: manifest was built for channel "${manifest.channel}" (commit ${manifest.gitCommitSha}), cannot submit to channel "${targetChannel}". Build a dedicated binary for "${targetChannel}" instead.`,
+    )
+  }
+
+  if (expectedCommitSha && manifest.gitCommitSha !== expectedCommitSha) {
+    throw new ReleaseGuardError(
+      "COMMIT_MISMATCH",
+      `Manifest commit mismatch: artifact was built from commit "${manifest.gitCommitSha}", but submit expects commit "${expectedCommitSha}".`,
     )
   }
 
