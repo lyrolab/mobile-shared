@@ -48,3 +48,21 @@ jobs:
           fi
           echo "Publishing $VERSION"
           npm publish
+
+      # Keep the floating major version tag (e.g. v1) pointing at the latest stable release so
+      # reusable workflow callers referencing @v1 resolve cleanly.
+      - name: Update floating major version tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          if [[ "$VERSION" == "0.0.0-semantically-released" || "$VERSION" == *-* ]]; then
+            echo "No stable release this run ($VERSION); skipping floating major tag update."
+            exit 0
+          fi
+          MAJOR_TAG="v${VERSION%%.*}"
+          echo "Updating floating tag ${MAJOR_TAG} -> v${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa "$MAJOR_TAG" -m "Release v${VERSION}"
+          git push origin "$MAJOR_TAG" --force
