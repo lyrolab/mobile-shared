@@ -52,6 +52,11 @@ on:
         type: string
         required: false
         default: ""
+      extra-env:
+        description: "Optional newline-separated KEY=VALUE environment variables injected for Expo config resolution."
+        type: string
+        required: false
+        default: ""
       submit:
         description: "Submit verified builds to App Store Connect / Google Play (false for build-only dry run)."
         type: boolean
@@ -148,6 +153,7 @@ jobs:
           RELEASE_PROFILE: ${{ inputs.profile }}
           RELEASE_PLATFORM: ${{ inputs.platform }}
           RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
+          RELEASE_EXTRA_ENV: ${{ inputs.extra-env }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.android-keystore-base64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.android-keystore-password }}
           ANDROID_KEY_ALIAS: ${{ secrets.android-key-alias }}
@@ -171,6 +177,17 @@ jobs:
             exit 1
           fi
 
+          if [[ -n "$RELEASE_EXTRA_ENV" ]]; then
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              line="${line%$'\r'}"
+              [[ -z "$line" ]] && continue
+              if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+                echo "::error::Invalid extra-env entry '$line'. Expected KEY=VALUE."
+                exit 1
+              fi
+            done <<< "$RELEASE_EXTRA_ENV"
+          fi
+
           for var_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD PLAY_SERVICE_ACCOUNT_JSON; do
             if [[ -z "${!var_name:-}" ]]; then
               echo "::error::Missing required Android secret for $var_name."
@@ -178,35 +195,78 @@ jobs:
             fi
           done
 
-      - name: Resolve Node.js version
-        id: node-version
+      - name: Resolve toolchain and pnpm paths
+        id: toolchain
         shell: bash
         env:
           INPUT_NODE_VERSION: ${{ inputs.node-version }}
+          INPUT_PNPM_VERSION: ${{ inputs.pnpm-version }}
           WORKING_DIR: ${{ inputs.working-directory }}
         run: |
           set -euo pipefail
+
+          extract_pnpm_version() {
+            local pkg_file="$1"
+            if [[ ! -f "$pkg_file" ]]; then
+              return 0
+            fi
+            local match
+            match="$(grep -oE '"packageManager"[[:space:]]*:[[:space:]]*"pnpm@[^"]+"' "$pkg_file" | head -n 1 || true)"
+            if [[ -n "$match" ]]; then
+              local val="${match#*\"pnpm@}"
+              val="${val%%\"*}"
+              val="${val%%+*}"
+              printf '%s' "$val"
+            fi
+          }
+
           if [[ -n "$INPUT_NODE_VERSION" ]]; then
-            version="$INPUT_NODE_VERSION"
+            node_version="$INPUT_NODE_VERSION"
           elif [[ -f "${WORKING_DIR}/.nvmrc" ]]; then
-            version="$(tr -d '[:space:]' < "${WORKING_DIR}/.nvmrc")"
+            node_version="$(tr -d '[:space:]' < "${WORKING_DIR}/.nvmrc")"
           elif [[ -f ".nvmrc" ]]; then
-            version="$(tr -d '[:space:]' < ".nvmrc")"
+            node_version="$(tr -d '[:space:]' < ".nvmrc")"
           else
-            version="22"
+            node_version="22"
           fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+          if [[ -n "$INPUT_PNPM_VERSION" ]]; then
+            pnpm_version="$INPUT_PNPM_VERSION"
+          elif [[ -n "$(extract_pnpm_version "package.json")" ]]; then
+            pnpm_version=""
+          else
+            pnpm_version="$(extract_pnpm_version "${WORKING_DIR}/package.json")"
+          fi
+
+          if [[ -f "pnpm-lock.yaml" ]]; then
+            install_dir="."
+            lockfile_path="pnpm-lock.yaml"
+          elif [[ -f "${WORKING_DIR}/pnpm-lock.yaml" ]]; then
+            install_dir="$WORKING_DIR"
+            lockfile_path="${WORKING_DIR}/pnpm-lock.yaml"
+          else
+            install_dir="."
+            lockfile_path="pnpm-lock.yaml"
+          fi
+
+          {
+            echo "node-version=${node_version}"
+            echo "pnpm-version=${pnpm_version}"
+            echo "install-dir=${install_dir}"
+            echo "lockfile-path=${lockfile_path}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: ${{ inputs.pnpm-version }}
+          version: ${{ steps.toolchain.outputs.pnpm-version }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ steps.node-version.outputs.version }}
+          node-version: ${{ steps.toolchain.outputs.node-version }}
           cache: pnpm
+          cache-dependency-path: ${{ steps.toolchain.outputs.lockfile-path }}
 
       - name: Setup JDK
         uses: actions/setup-java@v4
@@ -240,6 +300,7 @@ jobs:
           fi
 
       - name: Install JS dependencies
+        working-directory: ${{ steps.toolchain.outputs.install-dir }}
         run: pnpm install --frozen-lockfile
 
       - name: Decode Android credentials to RUNNER_TEMP
@@ -290,6 +351,7 @@ jobs:
           RELEASE_ANDROID_TRACK: ${{ inputs.android-track }}
           RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
           RELEASE_ENV_VALUE: ${{ inputs.env-var-value }}
+          RELEASE_EXTRA_ENV: ${{ inputs.extra-env }}
           MOBILE_SHARED_VERSION: ${{ inputs.mobile-shared-version }}
           MOBILE_SHARED_FASTLANE_BIN: ${{ steps.android-fastlane.outputs.fastlane-bin }}
           ANDROID_KEYSTORE_PATH: ${{ steps.android-creds.outputs.keystore-path }}
@@ -316,6 +378,14 @@ jobs:
 
           if [[ -n "$RELEASE_ENV_NAME" ]]; then
             args+=(--env "${RELEASE_ENV_NAME}=${RELEASE_ENV_VALUE}")
+          fi
+
+          if [[ -n "$RELEASE_EXTRA_ENV" ]]; then
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              line="${line%$'\r'}"
+              [[ -z "$line" ]] && continue
+              args+=(--env "$line")
+            done <<< "$RELEASE_EXTRA_ENV"
           fi
 
           if pnpm exec mobile-shared --version >/dev/null 2>&1; then
@@ -351,6 +421,7 @@ jobs:
           RELEASE_PROFILE: ${{ inputs.profile }}
           RELEASE_PLATFORM: ${{ inputs.platform }}
           RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
+          RELEASE_EXTRA_ENV: ${{ inputs.extra-env }}
           RELEASE_IOS_UPLOADER: ${{ inputs.ios-uploader }}
           ASC_KEY_ID: ${{ secrets.asc-key-id }}
           ASC_ISSUER_ID: ${{ secrets.asc-issuer-id }}
@@ -374,6 +445,17 @@ jobs:
             exit 1
           fi
 
+          if [[ -n "$RELEASE_EXTRA_ENV" ]]; then
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              line="${line%$'\r'}"
+              [[ -z "$line" ]] && continue
+              if [[ ! "$line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+                echo "::error::Invalid extra-env entry '$line'. Expected KEY=VALUE."
+                exit 1
+              fi
+            done <<< "$RELEASE_EXTRA_ENV"
+          fi
+
           if [[ -n "$RELEASE_IOS_UPLOADER" && "$RELEASE_IOS_UPLOADER" != "pilot" && "$RELEASE_IOS_UPLOADER" != "altool" ]]; then
             echo "::error::Invalid ios-uploader '$RELEASE_IOS_UPLOADER'. Expected 'pilot' or 'altool'."
             exit 1
@@ -386,35 +468,78 @@ jobs:
             fi
           done
 
-      - name: Resolve Node.js version
-        id: node-version
+      - name: Resolve toolchain and pnpm paths
+        id: toolchain
         shell: bash
         env:
           INPUT_NODE_VERSION: ${{ inputs.node-version }}
+          INPUT_PNPM_VERSION: ${{ inputs.pnpm-version }}
           WORKING_DIR: ${{ inputs.working-directory }}
         run: |
           set -euo pipefail
+
+          extract_pnpm_version() {
+            local pkg_file="$1"
+            if [[ ! -f "$pkg_file" ]]; then
+              return 0
+            fi
+            local match
+            match="$(grep -oE '"packageManager"[[:space:]]*:[[:space:]]*"pnpm@[^"]+"' "$pkg_file" | head -n 1 || true)"
+            if [[ -n "$match" ]]; then
+              local val="${match#*\"pnpm@}"
+              val="${val%%\"*}"
+              val="${val%%+*}"
+              printf '%s' "$val"
+            fi
+          }
+
           if [[ -n "$INPUT_NODE_VERSION" ]]; then
-            version="$INPUT_NODE_VERSION"
+            node_version="$INPUT_NODE_VERSION"
           elif [[ -f "${WORKING_DIR}/.nvmrc" ]]; then
-            version="$(tr -d '[:space:]' < "${WORKING_DIR}/.nvmrc")"
+            node_version="$(tr -d '[:space:]' < "${WORKING_DIR}/.nvmrc")"
           elif [[ -f ".nvmrc" ]]; then
-            version="$(tr -d '[:space:]' < ".nvmrc")"
+            node_version="$(tr -d '[:space:]' < ".nvmrc")"
           else
-            version="22"
+            node_version="22"
           fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+          if [[ -n "$INPUT_PNPM_VERSION" ]]; then
+            pnpm_version="$INPUT_PNPM_VERSION"
+          elif [[ -n "$(extract_pnpm_version "package.json")" ]]; then
+            pnpm_version=""
+          else
+            pnpm_version="$(extract_pnpm_version "${WORKING_DIR}/package.json")"
+          fi
+
+          if [[ -f "pnpm-lock.yaml" ]]; then
+            install_dir="."
+            lockfile_path="pnpm-lock.yaml"
+          elif [[ -f "${WORKING_DIR}/pnpm-lock.yaml" ]]; then
+            install_dir="$WORKING_DIR"
+            lockfile_path="${WORKING_DIR}/pnpm-lock.yaml"
+          else
+            install_dir="."
+            lockfile_path="pnpm-lock.yaml"
+          fi
+
+          {
+            echo "node-version=${node_version}"
+            echo "pnpm-version=${pnpm_version}"
+            echo "install-dir=${install_dir}"
+            echo "lockfile-path=${lockfile_path}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: ${{ inputs.pnpm-version }}
+          version: ${{ steps.toolchain.outputs.pnpm-version }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: ${{ steps.node-version.outputs.version }}
+          node-version: ${{ steps.toolchain.outputs.node-version }}
           cache: pnpm
+          cache-dependency-path: ${{ steps.toolchain.outputs.lockfile-path }}
 
       - name: Setup Ruby
         uses: ruby/setup-ruby@v1
@@ -443,6 +568,7 @@ jobs:
           fi
 
       - name: Install JS dependencies
+        working-directory: ${{ steps.toolchain.outputs.install-dir }}
         run: pnpm install --frozen-lockfile
 
       - name: Prepare temporary iOS credentials and keychain settings
@@ -499,6 +625,7 @@ jobs:
           RELEASE_IOS_UPLOADER: ${{ inputs.ios-uploader }}
           RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
           RELEASE_ENV_VALUE: ${{ inputs.env-var-value }}
+          RELEASE_EXTRA_ENV: ${{ inputs.extra-env }}
           MOBILE_SHARED_VERSION: ${{ inputs.mobile-shared-version }}
           MOBILE_SHARED_FASTLANE_BIN: ${{ steps.ios-fastlane.outputs.fastlane-bin }}
           MATCH_GIT_URL: ${{ secrets.match-git-url }}
@@ -530,6 +657,14 @@ jobs:
 
           if [[ -n "$RELEASE_ENV_NAME" ]]; then
             args+=(--env "${RELEASE_ENV_NAME}=${RELEASE_ENV_VALUE}")
+          fi
+
+          if [[ -n "$RELEASE_EXTRA_ENV" ]]; then
+            while IFS= read -r line || [[ -n "$line" ]]; do
+              line="${line%$'\r'}"
+              [[ -z "$line" ]] && continue
+              args+=(--env "$line")
+            done <<< "$RELEASE_EXTRA_ENV"
           fi
 
           if pnpm exec mobile-shared --version >/dev/null 2>&1; then

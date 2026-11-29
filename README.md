@@ -334,6 +334,7 @@ jobs:
 | `pnpm-version`          | `string`  | No       | `""`            | pnpm version override (empty reads `packageManager` from `package.json`)             |
 | `env-var-name`          | `string`  | No       | `""`            | Optional build variant env var name (e.g. `APP_VARIANT`)                             |
 | `env-var-value`         | `string`  | No       | `""`            | Value for `env-var-name`                                                             |
+| `extra-env`             | `string`  | No       | `""`            | Optional newline-separated `KEY=VALUE` env vars injected for Expo config             |
 | `submit`                | `boolean` | No       | `true`          | Upload verified artifacts to App Store Connect / Google Play (`false` = build only)  |
 | `config-path`           | `string`  | No       | `""`            | Optional path to `mobile-release.config.json`                                        |
 | `android-track`         | `string`  | No       | `""`            | Optional Google Play track override                                                  |
@@ -405,28 +406,29 @@ jobs:
 
 #### OTA Workflow Inputs
 
-| Input                   | Type      | Required | Default         | Description                                                            |
-| ----------------------- | --------- | -------- | --------------- | ---------------------------------------------------------------------- |
-| `working-directory`     | `string`  | No       | `.`             | Expo app directory relative to repo root                               |
-| `channel`               | `string`  | No       | `""`            | Optional xprem channel name (`--channel`)                              |
-| `branch`                | `string`  | Yes      | —               | Target xprem OTA branch                                                |
-| `rollout-percentage`    | `string`  | No       | `""`            | Progressive rollout percentage (`1`–`99`)                              |
-| `env-var-name`          | `string`  | No       | `""`            | Env var name injected for Expo config (e.g. `APP_VARIANT`)             |
-| `env-var-value`         | `string`  | No       | `""`            | Env var value when `env-var-name` is set                               |
-| `runner`                | `string`  | No       | `ubuntu-latest` | Runner label or JSON array string                                      |
-| `ref`                   | `string`  | No       | `""`            | Optional git ref to check out                                          |
-| `sentry-enabled`        | `boolean` | No       | `false`         | Upload Hermes sourcemaps to Sentry after publish                       |
-| `action`                | `string`  | No       | `publish`       | `publish` or `rollback`                                                |
-| `platform`              | `string`  | No       | `all`           | `all`, `ios`, or `android`                                             |
-| `message`               | `string`  | No       | `""`            | Optional update message override                                       |
-| `output-dir`            | `string`  | No       | `dist`          | Export output directory                                                |
-| `server-url`            | `string`  | No       | `""`            | Optional xprem server URL override                                     |
-| `node-version`          | `string`  | No       | `22`            | Node.js version                                                        |
-| `pnpm-version`          | `string`  | No       | `""`            | pnpm version (empty uses `packageManager`)                             |
-| `mobile-shared-version` | `string`  | No       | `latest`        | Fallback `@lyrolab/mobile-shared` version if not installed in consumer |
-| `sentry-org`            | `string`  | No       | `""`            | Optional `SENTRY_ORG` override                                         |
-| `sentry-project`        | `string`  | No       | `""`            | Optional `SENTRY_PROJECT` override                                     |
-| `sentry-url`            | `string`  | No       | `""`            | Optional `SENTRY_URL` override                                         |
+| Input                   | Type      | Required | Default         | Description                                                              |
+| ----------------------- | --------- | -------- | --------------- | ------------------------------------------------------------------------ |
+| `working-directory`     | `string`  | No       | `.`             | Expo app directory relative to repo root                                 |
+| `channel`               | `string`  | No       | `""`            | Optional xprem channel name (`--channel`)                                |
+| `branch`                | `string`  | Yes      | —               | Target xprem OTA branch                                                  |
+| `rollout-percentage`    | `string`  | No       | `""`            | Progressive rollout percentage (`1`–`99`)                                |
+| `env-var-name`          | `string`  | No       | `""`            | Env var name injected for Expo config (e.g. `APP_VARIANT`)               |
+| `env-var-value`         | `string`  | No       | `""`            | Env var value when `env-var-name` is set                                 |
+| `extra-env`             | `string`  | No       | `""`            | Optional newline-separated `KEY=VALUE` env vars injected for Expo config |
+| `runner`                | `string`  | No       | `ubuntu-latest` | Runner label or JSON array string                                        |
+| `ref`                   | `string`  | No       | `""`            | Optional git ref to check out                                            |
+| `sentry-enabled`        | `boolean` | No       | `false`         | Upload Hermes sourcemaps to Sentry after publish                         |
+| `action`                | `string`  | No       | `publish`       | `publish` or `rollback`                                                  |
+| `platform`              | `string`  | No       | `all`           | `all`, `ios`, or `android`                                               |
+| `message`               | `string`  | No       | `""`            | Optional update message override                                         |
+| `output-dir`            | `string`  | No       | `dist`          | Export output directory                                                  |
+| `server-url`            | `string`  | No       | `""`            | Optional xprem server URL override                                       |
+| `node-version`          | `string`  | No       | `""`            | Node.js version override (defaults to `.nvmrc`, else `22`)               |
+| `pnpm-version`          | `string`  | No       | `""`            | pnpm version override (empty reads `packageManager` from `package.json`) |
+| `mobile-shared-version` | `string`  | No       | `latest`        | Fallback `@lyrolab/mobile-shared` version if not installed in consumer   |
+| `sentry-org`            | `string`  | No       | `""`            | Optional `SENTRY_ORG` override                                           |
+| `sentry-project`        | `string`  | No       | `""`            | Optional `SENTRY_PROJECT` override                                       |
+| `sentry-url`            | `string`  | No       | `""`            | Optional `SENTRY_URL` override                                           |
 
 #### OTA Workflow Secrets
 
