@@ -33,10 +33,15 @@ on:
         required: false
         default: ""
       runner:
-        description: "GitHub Actions runner label (e.g. ubuntu-latest or a custom runner)."
+        description: 'GitHub Actions runner label or JSON array string (e.g. ubuntu-latest or ["self-hosted", "linux"]).'
         type: string
         required: false
         default: "ubuntu-latest"
+      ref:
+        description: "Optional git ref (branch, tag, or SHA) to check out."
+        type: string
+        required: false
+        default: ""
       sentry-enabled:
         description: "Upload Hermes sourcemaps to Sentry after a successful OTA publish."
         type: boolean
@@ -108,10 +113,12 @@ on:
 jobs:
   ota:
     name: Mobile OTA (${{ inputs.action }} -> ${{ inputs.branch }})
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

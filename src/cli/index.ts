@@ -72,6 +72,8 @@ export type {
   IosUploader,
   MobileReleaseConfig,
 } from "./release/config.js"
+export { resolveFastlaneInvocation } from "./release/fastlane-cmd.js"
+export type { ResolvedFastlaneInvocation } from "./release/fastlane-cmd.js"
 export {
   assertManifestReadyForSubmit,
   assertMonotonicBuildNumber,
@@ -146,7 +148,7 @@ OTA rollback options:
   --cwd <dir>                  Working directory
 
 Release options (build / submit / combined):
-  --channel <name>             Required release channel defined in mobile-release.config.json
+  --channel, --profile <name>  Required release channel/profile defined in mobile-release.config.json
   --platform <all|ios|android> Target platform (default: all)
   --config <path>              Path to mobile-release.config.json
   --manifest <path>            Path to release-manifest.json
@@ -297,6 +299,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
         strict: true,
         options: {
           channel: { type: "string" },
+          profile: { type: "string" },
           platform: { type: "string" },
           config: { type: "string" },
           manifest: { type: "string" },
@@ -320,7 +323,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
 
       await runReleaseBuild(
         {
-          channel: values.channel ?? "",
+          channel: values.channel ?? values.profile ?? "",
           platform: parseTargetPlatform(values.platform),
           configPath: values.config,
           manifestPath: values.manifest,
@@ -345,6 +348,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
         strict: true,
         options: {
           channel: { type: "string" },
+          profile: { type: "string" },
           platform: { type: "string" },
           config: { type: "string" },
           manifest: { type: "string" },
@@ -365,7 +369,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
 
       await runReleaseSubmit(
         {
-          channel: values.channel ?? "",
+          channel: values.channel ?? values.profile ?? "",
           platform: parseTargetPlatform(values.platform),
           configPath: values.config,
           manifestPath: values.manifest,
@@ -387,6 +391,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       strict: true,
       options: {
         channel: { type: "string" },
+        profile: { type: "string" },
         platform: { type: "string" },
         config: { type: "string" },
         manifest: { type: "string" },
@@ -414,7 +419,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
 
     await runRelease(
       {
-        channel: values.channel ?? "",
+        channel: values.channel ?? values.profile ?? "",
         platform: parseTargetPlatform(values.platform),
         configPath: values.config,
         manifestPath: values.manifest,

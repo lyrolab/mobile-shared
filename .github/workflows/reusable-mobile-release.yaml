@@ -1,0 +1,554 @@
+name: Reusable Mobile Release
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: "Directory containing the Expo mobile app (relative to repository root)."
+        type: string
+        required: false
+        default: "."
+      profile:
+        description: "Release profile/channel defined in mobile-release.config.json (preview or production)."
+        type: string
+        required: true
+      platform:
+        description: "Target platform(s) to build/submit: all, ios, or android."
+        type: string
+        required: false
+        default: "all"
+      ref:
+        description: "Optional git ref (branch, tag, or SHA) to check out."
+        type: string
+        required: false
+        default: ""
+      android-runner:
+        description: "Runner label or JSON array string for Android builds (e.g. ubuntu-latest or blacksmith-4vcpu-ubuntu-2404)."
+        type: string
+        required: false
+        default: "ubuntu-latest"
+      ios-runner:
+        description: 'Runner label or JSON array string for iOS builds (e.g. macos-latest, macos-26, or ["self-hosted", "mac-mini-build"]).'
+        type: string
+        required: false
+        default: "macos-latest"
+      node-version:
+        description: "Optional Node.js version override (defaults to .nvmrc if present, otherwise 22)."
+        type: string
+        required: false
+        default: ""
+      pnpm-version:
+        description: "Optional pnpm version override (leave empty to read packageManager from package.json)."
+        type: string
+        required: false
+        default: ""
+      env-var-name:
+        description: "Optional build variant env var name (e.g. APP_VARIANT)."
+        type: string
+        required: false
+        default: ""
+      env-var-value:
+        description: "Value for env-var-name when env-var-name is set."
+        type: string
+        required: false
+        default: ""
+      submit:
+        description: "Submit verified builds to App Store Connect / Google Play (false for build-only dry run)."
+        type: boolean
+        required: false
+        default: true
+      config-path:
+        description: "Optional path to mobile-release.config.json (relative to working-directory)."
+        type: string
+        required: false
+        default: ""
+      android-track:
+        description: "Optional Google Play track override (defaults to channel config, typically internal)."
+        type: string
+        required: false
+        default: ""
+      ios-uploader:
+        description: "Optional iOS uploader override: pilot or altool (defaults to channel config)."
+        type: string
+        required: false
+        default: ""
+      java-version:
+        description: "JDK version for Android Gradle builds."
+        type: string
+        required: false
+        default: "17"
+      ruby-version:
+        description: "Ruby version for Fastlane."
+        type: string
+        required: false
+        default: "3.3"
+      mobile-shared-version:
+        description: "Fallback @lyrolab/mobile-shared version when not installed in consumer workspace."
+        type: string
+        required: false
+        default: "latest"
+    secrets:
+      # iOS signing & App Store Connect
+      match-git-url:
+        description: "Private git URL for Fastlane match certificates/profiles (optional if set in mobile-release.config.json)."
+        required: false
+      match-git-basic-authorization:
+        description: "Base64 HTTP Basic auth token (user:token) for HTTPS match git access."
+        required: false
+      match-deploy-key:
+        description: "SSH private deploy key for SSH match git access."
+        required: false
+      match-password:
+        description: "Passphrase used to decrypt the Fastlane match repository."
+        required: false
+      asc-key-id:
+        description: "App Store Connect API Key ID."
+        required: false
+      asc-issuer-id:
+        description: "App Store Connect API Issuer ID."
+        required: false
+      asc-key-content:
+        description: "App Store Connect API .p8 private key (base64-encoded or raw PEM)."
+        required: false
+      # Android signing & Google Play
+      android-keystore-base64:
+        description: "Base64-encoded Android release keystore (.jks / .keystore)."
+        required: false
+      android-keystore-password:
+        description: "Android keystore store password."
+        required: false
+      android-key-alias:
+        description: "Android signing key alias."
+        required: false
+      android-key-password:
+        description: "Android signing key password."
+        required: false
+      play-service-account-json:
+        description: "Google Play service account JSON (raw JSON or base64-encoded JSON)."
+        required: false
+      # Optional telemetry / crash reporting
+      sentry-auth-token:
+        description: "Optional Sentry auth token for native/JS symbol uploads during build."
+        required: false
+
+jobs:
+  android:
+    name: Android Release (${{ inputs.profile }})
+    if: inputs.platform == 'all' || inputs.platform == 'android'
+    runs-on: ${{ startsWith(inputs.android-runner, '[') && fromJSON(inputs.android-runner) || inputs.android-runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Validate Android inputs and secrets
+        shell: bash
+        env:
+          RELEASE_PROFILE: ${{ inputs.profile }}
+          RELEASE_PLATFORM: ${{ inputs.platform }}
+          RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.android-keystore-base64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.android-keystore-password }}
+          ANDROID_KEY_ALIAS: ${{ secrets.android-key-alias }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.android-key-password }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.play-service-account-json }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$RELEASE_PROFILE" != "preview" && "$RELEASE_PROFILE" != "production" ]]; then
+            echo "::error::Invalid profile '$RELEASE_PROFILE'. Expected 'preview' or 'production'."
+            exit 1
+          fi
+
+          if [[ "$RELEASE_PLATFORM" != "all" && "$RELEASE_PLATFORM" != "ios" && "$RELEASE_PLATFORM" != "android" ]]; then
+            echo "::error::Invalid platform '$RELEASE_PLATFORM'. Expected 'all', 'ios', or 'android'."
+            exit 1
+          fi
+
+          if [[ -n "$RELEASE_ENV_NAME" && ! "$RELEASE_ENV_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "::error::Invalid env-var-name '$RELEASE_ENV_NAME'."
+            exit 1
+          fi
+
+          for var_name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD PLAY_SERVICE_ACCOUNT_JSON; do
+            if [[ -z "${!var_name:-}" ]]; then
+              echo "::error::Missing required Android secret for $var_name."
+              exit 1
+            fi
+          done
+
+      - name: Resolve Node.js version
+        id: node-version
+        shell: bash
+        env:
+          INPUT_NODE_VERSION: ${{ inputs.node-version }}
+          WORKING_DIR: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_NODE_VERSION" ]]; then
+            version="$INPUT_NODE_VERSION"
+          elif [[ -f "${WORKING_DIR}/.nvmrc" ]]; then
+            version="$(tr -d '[:space:]' < "${WORKING_DIR}/.nvmrc")"
+          elif [[ -f ".nvmrc" ]]; then
+            version="$(tr -d '[:space:]' < ".nvmrc")"
+          else
+            version="22"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ inputs.pnpm-version }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.node-version.outputs.version }}
+          cache: pnpm
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ inputs.ruby-version }}
+
+      - name: Install Fastlane dependencies
+        id: android-fastlane
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          if [[ -f "Gemfile" ]]; then
+            bundle install --jobs 4 --retry 3
+            echo "fastlane-bin=" >> "$GITHUB_OUTPUT"
+          elif [[ -f "fastlane/Gemfile" ]]; then
+            BUNDLE_GEMFILE="fastlane/Gemfile" bundle install --jobs 4 --retry 3
+            echo "fastlane-bin=" >> "$GITHUB_OUTPUT"
+          else
+            gem install fastlane --no-document
+            echo "fastlane-bin=fastlane" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Decode Android credentials to RUNNER_TEMP
+        id: android-creds
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.android-keystore-base64 }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.play-service-account-json }}
+        run: |
+          set -euo pipefail
+          secrets_dir="${RUNNER_TEMP}/mobile-release-android-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$secrets_dir"
+          chmod 700 "$secrets_dir"
+
+          keystore_path="${secrets_dir}/release.keystore"
+          node -e '
+            const fs = require("node:fs");
+            const raw = (process.env.ANDROID_KEYSTORE_BASE64 || "").replace(/\s+/g, "");
+            fs.writeFileSync(process.argv[1], Buffer.from(raw, "base64"));
+          ' "$keystore_path"
+          chmod 600 "$keystore_path"
+
+          play_json_path="${secrets_dir}/play-service-account.json"
+          node -e '
+            const fs = require("node:fs");
+            const raw = process.env.PLAY_SERVICE_ACCOUNT_JSON || "";
+            const trimmed = raw.trim();
+            const content = trimmed.startsWith("{")
+              ? raw
+              : Buffer.from(trimmed.replace(/\s+/g, ""), "base64").toString("utf8");
+            fs.writeFileSync(process.argv[1], content, "utf8");
+          ' "$play_json_path"
+          chmod 600 "$play_json_path"
+
+          echo "secrets-dir=${secrets_dir}" >> "$GITHUB_OUTPUT"
+          echo "keystore-path=${keystore_path}" >> "$GITHUB_OUTPUT"
+          echo "play-json-path=${play_json_path}" >> "$GITHUB_OUTPUT"
+
+      - name: Run Android release
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          RELEASE_PROFILE: ${{ inputs.profile }}
+          RELEASE_SUBMIT: ${{ inputs.submit }}
+          RELEASE_CONFIG_PATH: ${{ inputs.config-path }}
+          RELEASE_ANDROID_TRACK: ${{ inputs.android-track }}
+          RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
+          RELEASE_ENV_VALUE: ${{ inputs.env-var-value }}
+          MOBILE_SHARED_VERSION: ${{ inputs.mobile-shared-version }}
+          MOBILE_SHARED_FASTLANE_BIN: ${{ steps.android-fastlane.outputs.fastlane-bin }}
+          ANDROID_KEYSTORE_PATH: ${{ steps.android-creds.outputs.keystore-path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.android-keystore-password }}
+          ANDROID_KEY_ALIAS: ${{ secrets.android-key-alias }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.android-key-password }}
+          GOOGLE_PLAY_JSON_KEY_PATH: ${{ steps.android-creds.outputs.play-json-path }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.sentry-auth-token }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$RELEASE_SUBMIT" == "true" ]]; then
+            args=(release --channel "$RELEASE_PROFILE" --platform android)
+            if [[ -n "$RELEASE_ANDROID_TRACK" ]]; then
+              args+=(--android-track "$RELEASE_ANDROID_TRACK")
+            fi
+          else
+            args=(release build --channel "$RELEASE_PROFILE" --platform android)
+          fi
+
+          if [[ -n "$RELEASE_CONFIG_PATH" ]]; then
+            args+=(--config "$RELEASE_CONFIG_PATH")
+          fi
+
+          if [[ -n "$RELEASE_ENV_NAME" ]]; then
+            args+=(--env "${RELEASE_ENV_NAME}=${RELEASE_ENV_VALUE}")
+          fi
+
+          if pnpm exec mobile-shared --version >/dev/null 2>&1; then
+            pnpm exec mobile-shared "${args[@]}"
+          else
+            pnpm dlx "@lyrolab/mobile-shared@${MOBILE_SHARED_VERSION}" "${args[@]}"
+          fi
+
+      - name: Wipe temporary Android credentials
+        if: always()
+        shell: bash
+        env:
+          SECRETS_DIR: ${{ steps.android-creds.outputs.secrets-dir }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$SECRETS_DIR" && -d "$SECRETS_DIR" ]]; then
+            rm -rf "$SECRETS_DIR"
+          fi
+
+  ios:
+    name: iOS Release (${{ inputs.profile }})
+    if: inputs.platform == 'all' || inputs.platform == 'ios'
+    runs-on: ${{ startsWith(inputs.ios-runner, '[') && fromJSON(inputs.ios-runner) || inputs.ios-runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Validate iOS inputs and secrets
+        shell: bash
+        env:
+          RELEASE_PROFILE: ${{ inputs.profile }}
+          RELEASE_PLATFORM: ${{ inputs.platform }}
+          RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
+          RELEASE_IOS_UPLOADER: ${{ inputs.ios-uploader }}
+          ASC_KEY_ID: ${{ secrets.asc-key-id }}
+          ASC_ISSUER_ID: ${{ secrets.asc-issuer-id }}
+          ASC_KEY_CONTENT: ${{ secrets.asc-key-content }}
+          MATCH_PASSWORD: ${{ secrets.match-password }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$RELEASE_PROFILE" != "preview" && "$RELEASE_PROFILE" != "production" ]]; then
+            echo "::error::Invalid profile '$RELEASE_PROFILE'. Expected 'preview' or 'production'."
+            exit 1
+          fi
+
+          if [[ "$RELEASE_PLATFORM" != "all" && "$RELEASE_PLATFORM" != "ios" && "$RELEASE_PLATFORM" != "android" ]]; then
+            echo "::error::Invalid platform '$RELEASE_PLATFORM'. Expected 'all', 'ios', or 'android'."
+            exit 1
+          fi
+
+          if [[ -n "$RELEASE_ENV_NAME" && ! "$RELEASE_ENV_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "::error::Invalid env-var-name '$RELEASE_ENV_NAME'."
+            exit 1
+          fi
+
+          if [[ -n "$RELEASE_IOS_UPLOADER" && "$RELEASE_IOS_UPLOADER" != "pilot" && "$RELEASE_IOS_UPLOADER" != "altool" ]]; then
+            echo "::error::Invalid ios-uploader '$RELEASE_IOS_UPLOADER'. Expected 'pilot' or 'altool'."
+            exit 1
+          fi
+
+          for var_name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_CONTENT MATCH_PASSWORD; do
+            if [[ -z "${!var_name:-}" ]]; then
+              echo "::error::Missing required iOS secret for $var_name."
+              exit 1
+            fi
+          done
+
+      - name: Resolve Node.js version
+        id: node-version
+        shell: bash
+        env:
+          INPUT_NODE_VERSION: ${{ inputs.node-version }}
+          WORKING_DIR: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$INPUT_NODE_VERSION" ]]; then
+            version="$INPUT_NODE_VERSION"
+          elif [[ -f "${WORKING_DIR}/.nvmrc" ]]; then
+            version="$(tr -d '[:space:]' < "${WORKING_DIR}/.nvmrc")"
+          elif [[ -f ".nvmrc" ]]; then
+            version="$(tr -d '[:space:]' < ".nvmrc")"
+          else
+            version="22"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ inputs.pnpm-version }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.node-version.outputs.version }}
+          cache: pnpm
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ inputs.ruby-version }}
+
+      - name: Install Fastlane and CocoaPods dependencies
+        id: ios-fastlane
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          if [[ -f "Gemfile" ]]; then
+            bundle install --jobs 4 --retry 3
+            echo "fastlane-bin=" >> "$GITHUB_OUTPUT"
+          elif [[ -f "fastlane/Gemfile" ]]; then
+            BUNDLE_GEMFILE="fastlane/Gemfile" bundle install --jobs 4 --retry 3
+            echo "fastlane-bin=" >> "$GITHUB_OUTPUT"
+          else
+            gem install fastlane --no-document
+            echo "fastlane-bin=fastlane" >> "$GITHUB_OUTPUT"
+          fi
+
+          if ! command -v pod >/dev/null 2>&1; then
+            gem install cocoapods --no-document
+          fi
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prepare temporary iOS credentials and keychain settings
+        id: ios-creds
+        shell: bash
+        env:
+          ASC_KEY_ID: ${{ secrets.asc-key-id }}
+          ASC_KEY_CONTENT: ${{ secrets.asc-key-content }}
+          MATCH_DEPLOY_KEY: ${{ secrets.match-deploy-key }}
+        run: |
+          set -euo pipefail
+          secrets_dir="${RUNNER_TEMP}/mobile-release-ios-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "$secrets_dir"
+          chmod 700 "$secrets_dir"
+
+          asc_key_path="${secrets_dir}/AuthKey_${ASC_KEY_ID}.p8"
+          node -e '
+            const fs = require("node:fs");
+            const raw = process.env.ASC_KEY_CONTENT || "";
+            const content = raw.includes("BEGIN PRIVATE KEY")
+              ? (raw.endsWith("\n") ? raw : raw + "\n")
+              : Buffer.from(raw.replace(/\s+/g, ""), "base64").toString("utf8");
+            fs.writeFileSync(process.argv[1], content, "utf8");
+          ' "$asc_key_path"
+          chmod 600 "$asc_key_path"
+
+          ssh_cmd=""
+          if [[ -n "$MATCH_DEPLOY_KEY" ]]; then
+            deploy_key_path="${secrets_dir}/match_deploy_key"
+            printf '%s\n' "$MATCH_DEPLOY_KEY" > "$deploy_key_path"
+            chmod 600 "$deploy_key_path"
+            ssh_cmd="ssh -i ${deploy_key_path} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          fi
+
+          keychain_name="mobile_shared_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}.keychain"
+          keychain_password="$(openssl rand -hex 24)"
+          echo "::add-mask::${keychain_password}"
+
+          echo "secrets-dir=${secrets_dir}" >> "$GITHUB_OUTPUT"
+          echo "asc-key-path=${asc_key_path}" >> "$GITHUB_OUTPUT"
+          echo "git-ssh-command=${ssh_cmd}" >> "$GITHUB_OUTPUT"
+          echo "keychain-name=${keychain_name}" >> "$GITHUB_OUTPUT"
+          echo "keychain-password=${keychain_password}" >> "$GITHUB_OUTPUT"
+
+      - name: Run iOS release
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          RELEASE_PROFILE: ${{ inputs.profile }}
+          RELEASE_SUBMIT: ${{ inputs.submit }}
+          RELEASE_CONFIG_PATH: ${{ inputs.config-path }}
+          RELEASE_IOS_UPLOADER: ${{ inputs.ios-uploader }}
+          RELEASE_ENV_NAME: ${{ inputs.env-var-name }}
+          RELEASE_ENV_VALUE: ${{ inputs.env-var-value }}
+          MOBILE_SHARED_VERSION: ${{ inputs.mobile-shared-version }}
+          MOBILE_SHARED_FASTLANE_BIN: ${{ steps.ios-fastlane.outputs.fastlane-bin }}
+          MATCH_GIT_URL: ${{ secrets.match-git-url }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.match-git-basic-authorization }}
+          MATCH_PASSWORD: ${{ secrets.match-password }}
+          MATCH_KEYCHAIN_NAME: ${{ steps.ios-creds.outputs.keychain-name }}
+          MATCH_KEYCHAIN_PASSWORD: ${{ steps.ios-creds.outputs.keychain-password }}
+          GIT_SSH_COMMAND: ${{ steps.ios-creds.outputs.git-ssh-command }}
+          ASC_KEY_ID: ${{ secrets.asc-key-id }}
+          ASC_ISSUER_ID: ${{ secrets.asc-issuer-id }}
+          ASC_KEY_PATH: ${{ steps.ios-creds.outputs.asc-key-path }}
+          API_PRIVATE_KEYS_DIR: ${{ steps.ios-creds.outputs.secrets-dir }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.sentry-auth-token }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$RELEASE_SUBMIT" == "true" ]]; then
+            args=(release --channel "$RELEASE_PROFILE" --platform ios)
+            if [[ -n "$RELEASE_IOS_UPLOADER" ]]; then
+              args+=(--ios-uploader "$RELEASE_IOS_UPLOADER")
+            fi
+          else
+            args=(release build --channel "$RELEASE_PROFILE" --platform ios)
+          fi
+
+          if [[ -n "$RELEASE_CONFIG_PATH" ]]; then
+            args+=(--config "$RELEASE_CONFIG_PATH")
+          fi
+
+          if [[ -n "$RELEASE_ENV_NAME" ]]; then
+            args+=(--env "${RELEASE_ENV_NAME}=${RELEASE_ENV_VALUE}")
+          fi
+
+          if pnpm exec mobile-shared --version >/dev/null 2>&1; then
+            pnpm exec mobile-shared "${args[@]}"
+          else
+            pnpm dlx "@lyrolab/mobile-shared@${MOBILE_SHARED_VERSION}" "${args[@]}"
+          fi
+
+      - name: Clean up temporary iOS keys and keychain
+        if: always()
+        shell: bash
+        env:
+          SECRETS_DIR: ${{ steps.ios-creds.outputs.secrets-dir }}
+          KEYCHAIN_NAME: ${{ steps.ios-creds.outputs.keychain-name }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$KEYCHAIN_NAME" ]]; then
+            security delete-keychain "$KEYCHAIN_NAME" 2>/dev/null || true
+            security delete-keychain "${KEYCHAIN_NAME}-db" 2>/dev/null || true
+          fi
+          security delete-keychain fastlane_tmp_keychain 2>/dev/null || true
+          security delete-keychain fastlane_tmp_keychain-db 2>/dev/null || true
+
+          if [[ -n "$SECRETS_DIR" && -d "$SECRETS_DIR" ]]; then
+            rm -rf "$SECRETS_DIR"
+          fi

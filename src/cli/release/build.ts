@@ -18,6 +18,7 @@ import {
   type ChannelReleaseConfig,
   type MobileReleaseConfig,
 } from "./config.js"
+import { resolveFastlaneInvocation } from "./fastlane-cmd.js"
 import { assertMonotonicBuildNumber } from "./guards.js"
 import {
   DEFAULT_RELEASE_MANIFEST_FILE,
@@ -268,11 +269,16 @@ export async function runReleaseBuild(
       buildNumber = requestedBuildNumber ?? 1
       log(`[dry-run] bundle exec fastlane ${platform} lookup_build_number channel:${channel}`)
     } else {
+      const lookupInvocation = resolveFastlaneInvocation(
+        cwd,
+        [platform, "lookup_build_number", `channel:${channel}`],
+        mergedEnv,
+      )
       const lookupResult = await runOrThrow(
         runner,
-        "bundle",
-        ["exec", "fastlane", platform, "lookup_build_number", `channel:${channel}`],
-        { cwd, env: mergedEnv, streamOutput: true },
+        lookupInvocation.command,
+        lookupInvocation.args,
+        { cwd, env: lookupInvocation.env, streamOutput: true },
       )
       const nextFromStore = parseNextBuildNumberOutput(lookupResult.stdout, platform)
       const storeLatest = nextFromStore - 1
@@ -316,8 +322,6 @@ export async function runReleaseBuild(
       const outputName = iosCfg.outputName ?? `${iosCfg.scheme}.ipa`
       const ipaPath = resolve(platformOutputDir, outputName)
       const fastlaneArgs = [
-        "exec",
-        "fastlane",
         "ios",
         "build",
         `channel:${channel}`,
@@ -325,9 +329,10 @@ export async function runReleaseBuild(
         `output_dir:${platformOutputDir}`,
         `output_name:${outputName}`,
       ]
+      const buildInvocation = resolveFastlaneInvocation(cwd, fastlaneArgs, platformEnv)
 
       if (dryRun) {
-        log(`[dry-run] bundle ${fastlaneArgs.join(" ")}`)
+        log(`[dry-run] ${buildInvocation.command} ${buildInvocation.args.join(" ")}`)
         iosArtifact = {
           path: ipaPath,
           sha256: "0".repeat(64),
@@ -338,9 +343,9 @@ export async function runReleaseBuild(
           uploader: iosCfg.uploader ?? "pilot",
         }
       } else {
-        await runOrThrow(runner, "bundle", fastlaneArgs, {
+        await runOrThrow(runner, buildInvocation.command, buildInvocation.args, {
           cwd,
-          env: platformEnv,
+          env: buildInvocation.env,
           streamOutput: true,
         })
         const inspected = await inspectArtifactFile(ipaPath)
@@ -362,17 +367,11 @@ export async function runReleaseBuild(
         throw new Error(`Channel "${channel}" is missing Android configuration.`)
       }
       const expectedArtifactPath = resolveDefaultAndroidArtifactPath(cwd, config, channelConfig)
-      const fastlaneArgs = [
-        "exec",
-        "fastlane",
-        "android",
-        "build",
-        `channel:${channel}`,
-        `build_number:${buildNumber}`,
-      ]
+      const fastlaneArgs = ["android", "build", `channel:${channel}`, `build_number:${buildNumber}`]
+      const buildInvocation = resolveFastlaneInvocation(cwd, fastlaneArgs, platformEnv)
 
       if (dryRun) {
-        log(`[dry-run] bundle ${fastlaneArgs.join(" ")}`)
+        log(`[dry-run] ${buildInvocation.command} ${buildInvocation.args.join(" ")}`)
         androidArtifact = {
           path: expectedArtifactPath,
           sha256: "0".repeat(64),
@@ -382,9 +381,9 @@ export async function runReleaseBuild(
           track: androidCfg.track ?? "internal",
         }
       } else {
-        await runOrThrow(runner, "bundle", fastlaneArgs, {
+        await runOrThrow(runner, buildInvocation.command, buildInvocation.args, {
           cwd,
-          env: platformEnv,
+          env: buildInvocation.env,
           streamOutput: true,
         })
         const inspected = await inspectArtifactFile(expectedArtifactPath)

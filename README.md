@@ -261,7 +261,110 @@ MobileShared.register_lanes!(self)
 
 ---
 
-## 4. Reusable GitHub Actions Workflow
+## 4. Reusable GitHub Actions Workflows
+
+Both reusable workflows work out of the box on **GitHub Free private repositories** (no mandatory GitHub Environment is declared inside either reusable workflow; callers on plans that support Environments can optionally attach `environment:` on their caller job).
+
+### 4.1 Native Store Release (`reusable-mobile-release.yaml`)
+
+Build, sign, and upload iOS and Android store builds directly from GitHub Actions runners — Android on Linux and iOS on any hosted or self-hosted macOS runner (`macos-latest`, `macos-26`, Blacksmith macOS, or `'["self-hosted", "mac-mini-build"]'`). Temporary keystores, `.p8` keys, SSH deploy keys, and macOS keychains are always wiped in `if: always()` steps.
+
+```yaml
+name: Mobile Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        type: choice
+        options: [preview, production]
+        default: preview
+      platform:
+        type: choice
+        options: [all, ios, android]
+        default: all
+      submit:
+        type: boolean
+        default: true
+
+jobs:
+  release:
+    uses: lyrolab/mobile-shared/.github/workflows/reusable-mobile-release.yaml@v1
+    with:
+      working-directory: packages/mobile
+      profile: ${{ inputs.profile }}
+      platform: ${{ inputs.platform }}
+      android-runner: ubuntu-latest
+      # Swap freely between hosted macOS or a self-hosted Mac runner JSON label array:
+      ios-runner: '["self-hosted", "mac-mini-build"]'
+      env-var-name: APP_VARIANT
+      env-var-value: ${{ inputs.profile }}
+      submit: ${{ inputs.submit }}
+    secrets:
+      # iOS (only required when platform is all or ios)
+      match-git-url: ${{ secrets.MATCH_GIT_URL }}
+      match-deploy-key: ${{ secrets.MATCH_DEPLOY_KEY }}
+      match-password: ${{ secrets.MATCH_PASSWORD }}
+      asc-key-id: ${{ secrets.ASC_KEY_ID }}
+      asc-issuer-id: ${{ secrets.ASC_ISSUER_ID }}
+      asc-key-content: ${{ secrets.ASC_KEY_CONTENT }}
+      # Android (only required when platform is all or android)
+      android-keystore-base64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      android-keystore-password: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      android-key-alias: ${{ secrets.ANDROID_KEY_ALIAS }}
+      android-key-password: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      play-service-account-json: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      # Optional
+      sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
+```
+
+> **Local Mac parity:** The exact same `mobile-shared release --profile preview --platform ios` command runs locally on a Mac when you export `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_PATH` (or `ASC_KEY_CONTENT`), `MATCH_GIT_URL`, and `MATCH_PASSWORD` (and the Android keystore / Play JSON paths for Android).
+
+#### Release Workflow Inputs
+
+| Input                   | Type      | Required | Default         | Description                                                                          |
+| ----------------------- | --------- | -------- | --------------- | ------------------------------------------------------------------------------------ |
+| `working-directory`     | `string`  | No       | `.`             | Expo app directory relative to repo root                                             |
+| `profile`               | `string`  | Yes      | —               | Release profile/channel (`preview` or `production`)                                  |
+| `platform`              | `string`  | No       | `all`           | `all`, `ios`, or `android`                                                           |
+| `ref`                   | `string`  | No       | `""`            | Optional git ref to check out                                                        |
+| `android-runner`        | `string`  | No       | `ubuntu-latest` | Linux runner label or JSON array string                                              |
+| `ios-runner`            | `string`  | No       | `macos-latest`  | macOS runner label or JSON array string (e.g. `'["self-hosted", "mac-mini-build"]'`) |
+| `node-version`          | `string`  | No       | `""`            | Node.js version override (defaults to `.nvmrc`, else `22`)                           |
+| `pnpm-version`          | `string`  | No       | `""`            | pnpm version override (empty reads `packageManager` from `package.json`)             |
+| `env-var-name`          | `string`  | No       | `""`            | Optional build variant env var name (e.g. `APP_VARIANT`)                             |
+| `env-var-value`         | `string`  | No       | `""`            | Value for `env-var-name`                                                             |
+| `submit`                | `boolean` | No       | `true`          | Upload verified artifacts to App Store Connect / Google Play (`false` = build only)  |
+| `config-path`           | `string`  | No       | `""`            | Optional path to `mobile-release.config.json`                                        |
+| `android-track`         | `string`  | No       | `""`            | Optional Google Play track override                                                  |
+| `ios-uploader`          | `string`  | No       | `""`            | Optional iOS uploader override (`pilot` or `altool`)                                 |
+| `java-version`          | `string`  | No       | `17`            | JDK version for Android Gradle builds                                                |
+| `ruby-version`          | `string`  | No       | `3.3`           | Ruby version for Fastlane                                                            |
+| `mobile-shared-version` | `string`  | No       | `latest`        | Fallback `@lyrolab/mobile-shared` version if not installed in consumer               |
+
+#### Release Workflow Secrets
+
+All secrets are optional at the workflow signature level so single-platform callers only pass what they need; each platform job validates its required secrets upfront.
+
+| Secret                          | Platform | Description                                                    |
+| ------------------------------- | -------- | -------------------------------------------------------------- |
+| `match-git-url`                 | iOS      | Fastlane `match` git repo URL (optional if set in config)      |
+| `match-git-basic-authorization` | iOS      | Base64 HTTP Basic auth (`user:token`) for HTTPS `match` access |
+| `match-deploy-key`              | iOS      | SSH private deploy key for SSH `match` access                  |
+| `match-password`                | iOS      | Passphrase to decrypt `match` certificates/profiles            |
+| `asc-key-id`                    | iOS      | App Store Connect API Key ID                                   |
+| `asc-issuer-id`                 | iOS      | App Store Connect API Issuer ID                                |
+| `asc-key-content`               | iOS      | App Store Connect `.p8` private key (base64 or raw PEM)        |
+| `android-keystore-base64`       | Android  | Base64-encoded release keystore (`.jks` / `.keystore`)         |
+| `android-keystore-password`     | Android  | Android keystore password                                      |
+| `android-key-alias`             | Android  | Android signing key alias                                      |
+| `android-key-password`          | Android  | Android signing key password                                   |
+| `play-service-account-json`     | Android  | Google Play service account JSON (raw or base64-encoded)       |
+| `sentry-auth-token`             | Optional | Sentry auth token for symbol uploads during native build       |
+
+---
+
+### 4.2 OTA Publish & Rollback (`reusable-mobile-ota.yaml`)
 
 Reference `.github/workflows/reusable-mobile-ota.yaml` from any consumer repository:
 
@@ -300,7 +403,7 @@ jobs:
       sentry-auth-token: ${{ secrets.SENTRY_AUTH_TOKEN }}
 ```
 
-### Workflow Inputs
+#### OTA Workflow Inputs
 
 | Input                   | Type      | Required | Default         | Description                                                            |
 | ----------------------- | --------- | -------- | --------------- | ---------------------------------------------------------------------- |
@@ -310,7 +413,8 @@ jobs:
 | `rollout-percentage`    | `string`  | No       | `""`            | Progressive rollout percentage (`1`–`99`)                              |
 | `env-var-name`          | `string`  | No       | `""`            | Env var name injected for Expo config (e.g. `APP_VARIANT`)             |
 | `env-var-value`         | `string`  | No       | `""`            | Env var value when `env-var-name` is set                               |
-| `runner`                | `string`  | No       | `ubuntu-latest` | GitHub Actions runner label                                            |
+| `runner`                | `string`  | No       | `ubuntu-latest` | Runner label or JSON array string                                      |
+| `ref`                   | `string`  | No       | `""`            | Optional git ref to check out                                          |
 | `sentry-enabled`        | `boolean` | No       | `false`         | Upload Hermes sourcemaps to Sentry after publish                       |
 | `action`                | `string`  | No       | `publish`       | `publish` or `rollback`                                                |
 | `platform`              | `string`  | No       | `all`           | `all`, `ios`, or `android`                                             |
@@ -324,7 +428,7 @@ jobs:
 | `sentry-project`        | `string`  | No       | `""`            | Optional `SENTRY_PROJECT` override                                     |
 | `sentry-url`            | `string`  | No       | `""`            | Optional `SENTRY_URL` override                                         |
 
-### Workflow Secrets
+#### OTA Workflow Secrets
 
 | Secret              | Required | Description                                                           |
 | ------------------- | -------- | --------------------------------------------------------------------- |

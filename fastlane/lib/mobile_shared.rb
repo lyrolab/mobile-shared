@@ -44,18 +44,10 @@ module MobileShared
   def load_asc_api_key(fastlane)
     key_id = require_env!("ASC_KEY_ID")
     issuer_id = require_env!("ASC_ISSUER_ID")
-    key_content = ENV["ASC_KEY_CONTENT"]
     key_path = ENV["ASC_KEY_PATH"]
+    key_content = ENV["ASC_KEY_CONTENT"]
 
-    if key_content && !key_content.strip.empty?
-      is_base64 = !key_content.include?("BEGIN PRIVATE KEY")
-      fastlane.app_store_connect_api_key(
-        key_id: key_id,
-        issuer_id: issuer_id,
-        key_content: key_content,
-        is_key_content_base64: is_base64
-      )
-    elsif key_path && !key_path.strip.empty?
+    if key_path && !key_path.strip.empty?
       raise "ASC_KEY_PATH file does not exist: #{key_path}" unless File.exist?(key_path)
 
       fastlane.app_store_connect_api_key(
@@ -63,8 +55,16 @@ module MobileShared
         issuer_id: issuer_id,
         key_filepath: key_path
       )
+    elsif key_content && !key_content.strip.empty?
+      is_base64 = !key_content.include?("BEGIN PRIVATE KEY")
+      fastlane.app_store_connect_api_key(
+        key_id: key_id,
+        issuer_id: issuer_id,
+        key_content: key_content,
+        is_key_content_base64: is_base64
+      )
     else
-      raise "Provide either ASC_KEY_CONTENT or ASC_KEY_PATH for App Store Connect authentication."
+      raise "Provide either ASC_KEY_PATH or ASC_KEY_CONTENT for App Store Connect authentication."
     end
   end
 
@@ -88,9 +88,17 @@ module MobileShared
     api_key:,
     team_id: nil,
     readonly: true,
-    git_branch: nil
+    git_branch: nil,
+    git_basic_authorization: nil,
+    keychain_name: nil,
+    keychain_password: nil
   )
-    fastlane.setup_ci if ENV["CI"] == "true"
+    if ENV["CI"] == "true"
+      setup_ci_params = { force: true }
+      setup_ci_params[:keychain_name] = keychain_name if keychain_name && !keychain_name.to_s.strip.empty?
+      setup_ci_params[:keychain_password] = keychain_password if keychain_password && !keychain_password.to_s.strip.empty?
+      fastlane.setup_ci(**setup_ci_params)
+    end
 
     match_params = {
       type: match_type,
@@ -101,6 +109,11 @@ module MobileShared
     }
     match_params[:team_id] = team_id if team_id && !team_id.to_s.strip.empty?
     match_params[:git_branch] = git_branch if git_branch && !git_branch.to_s.strip.empty?
+    if git_basic_authorization && !git_basic_authorization.to_s.strip.empty?
+      match_params[:git_basic_authorization] = git_basic_authorization
+    end
+    match_params[:keychain_name] = keychain_name if keychain_name && !keychain_name.to_s.strip.empty?
+    match_params[:keychain_password] = keychain_password if keychain_password && !keychain_password.to_s.strip.empty?
 
     fastlane.match(**match_params)
   end
@@ -166,7 +179,15 @@ module MobileShared
         "--apiKey", key_id,
         "--apiIssuer", issuer_id
       ]
-      fastlane.sh(Shellwords.join(cmd))
+      key_dir = ENV["API_PRIVATE_KEYS_DIR"]
+      if (key_dir.nil? || key_dir.strip.empty?) && ENV["ASC_KEY_PATH"] && !ENV["ASC_KEY_PATH"].strip.empty?
+        key_dir = File.dirname(File.expand_path(ENV["ASC_KEY_PATH"]))
+      end
+      if key_dir && !key_dir.strip.empty?
+        fastlane.sh("API_PRIVATE_KEYS_DIR=#{Shellwords.escape(key_dir)} #{Shellwords.join(cmd)}")
+      else
+        fastlane.sh(Shellwords.join(cmd))
+      end
     else
       raise "Unsupported iOS uploader '#{uploader}'. Expected 'pilot' or 'altool'."
     end
@@ -277,7 +298,14 @@ module MobileShared
         ios_global = config.fetch("ios", {})
         api_key = MobileShared.load_asc_api_key(self)
 
-        match_git_url = ios_global["matchGitUrl"] || MobileShared.require_env!("MATCH_GIT_URL")
+        env_match_url = ENV["MATCH_GIT_URL"]
+        match_git_url =
+          if env_match_url && !env_match_url.strip.empty?
+            env_match_url.strip
+          else
+            ios_global["matchGitUrl"] || MobileShared.require_env!("MATCH_GIT_URL")
+          end
+
         MobileShared.setup_ios_signing(
           self,
           bundle_identifier: ios_cfg.fetch("bundleIdentifier"),
@@ -286,7 +314,10 @@ module MobileShared
           api_key: api_key,
           team_id: ios_global["teamId"] || ENV["APPLE_TEAM_ID"],
           readonly: true,
-          git_branch: ios_global["matchGitBranch"]
+          git_branch: ios_global["matchGitBranch"],
+          git_basic_authorization: ENV["MATCH_GIT_BASIC_AUTHORIZATION"],
+          keychain_name: ENV["MATCH_KEYCHAIN_NAME"],
+          keychain_password: ENV["MATCH_KEYCHAIN_PASSWORD"]
         )
 
         output_dir = options[:output_dir] || ENV.fetch("MOBILE_RELEASE_OUTPUT_DIR", "build/ios")

@@ -53,4 +53,19 @@ describe("runCli dispatch", () => {
   it("throws on unknown subcommands", async () => {
     await expect(runCli(["unknown", "cmd"])).rejects.toThrow(/Unknown command/i)
   })
+
+  it("accepts --profile as an alias for --channel on release build", async () => {
+    await expect(
+      runCli([
+        "release",
+        "build",
+        "--profile",
+        "preview",
+        "--platform",
+        "ios",
+        "--cwd",
+        "/nonexistent",
+      ]),
+    ).rejects.toThrow(/Mobile release config not found/i)
+  })
 })

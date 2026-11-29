@@ -10,6 +10,7 @@ import {
 import { createSpawnCommandRunner, runOrThrow, type CommandRunner } from "../runner.js"
 import { appendStepSummary } from "../summary.js"
 import { getChannelConfig, loadMobileReleaseConfig, type IosUploader } from "./config.js"
+import { resolveFastlaneInvocation } from "./fastlane-cmd.js"
 import { assertManifestReadyForSubmit } from "./guards.js"
 import {
   DEFAULT_RELEASE_MANIFEST_FILE,
@@ -134,8 +135,6 @@ export async function runReleaseSubmit(
       const uploader =
         options.iosUploader ?? iosArtifact.uploader ?? channelConfig.ios?.uploader ?? "pilot"
       const args = [
-        "exec",
-        "fastlane",
         "ios",
         "submit",
         `channel:${channel}`,
@@ -145,16 +144,17 @@ export async function runReleaseSubmit(
       if (options.changelog) {
         args.push(`changelog:${options.changelog}`)
       }
+      const submitInvocation = resolveFastlaneInvocation(cwd, args, {
+        ...mergedEnv,
+        MOBILE_RELEASE_ARTIFACT_PATH: iosArtifact.path,
+      })
 
       if (dryRun) {
-        log(`[dry-run] bundle ${args.join(" ")}`)
+        log(`[dry-run] ${submitInvocation.command} ${submitInvocation.args.join(" ")}`)
       } else {
-        await runOrThrow(runner, "bundle", args, {
+        await runOrThrow(runner, submitInvocation.command, submitInvocation.args, {
           cwd,
-          env: {
-            ...mergedEnv,
-            MOBILE_RELEASE_ARTIFACT_PATH: iosArtifact.path,
-          },
+          env: submitInvocation.env,
           streamOutput: true,
         })
       }
@@ -168,24 +168,23 @@ export async function runReleaseSubmit(
       const track =
         options.androidTrack ?? androidArtifact.track ?? channelConfig.android?.track ?? "internal"
       const args = [
-        "exec",
-        "fastlane",
         "android",
         "submit",
         `channel:${channel}`,
         `artifact:${androidArtifact.path}`,
         `track:${track}`,
       ]
+      const submitInvocation = resolveFastlaneInvocation(cwd, args, {
+        ...mergedEnv,
+        MOBILE_RELEASE_ARTIFACT_PATH: androidArtifact.path,
+      })
 
       if (dryRun) {
-        log(`[dry-run] bundle ${args.join(" ")}`)
+        log(`[dry-run] ${submitInvocation.command} ${submitInvocation.args.join(" ")}`)
       } else {
-        await runOrThrow(runner, "bundle", args, {
+        await runOrThrow(runner, submitInvocation.command, submitInvocation.args, {
           cwd,
-          env: {
-            ...mergedEnv,
-            MOBILE_RELEASE_ARTIFACT_PATH: androidArtifact.path,
-          },
+          env: submitInvocation.env,
           streamOutput: true,
         })
       }
