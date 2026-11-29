@@ -93,11 +93,23 @@ module MobileShared
     keychain_name: nil,
     keychain_password: nil
   )
-    if ENV["CI"] == "true"
-      setup_ci_params = { force: true }
-      setup_ci_params[:keychain_name] = keychain_name if keychain_name && !keychain_name.to_s.strip.empty?
-      setup_ci_params[:keychain_password] = keychain_password if keychain_password && !keychain_password.to_s.strip.empty?
-      fastlane.setup_ci(**setup_ci_params)
+    has_keychain_name = keychain_name && !keychain_name.to_s.strip.empty?
+    has_keychain_password = keychain_password && !keychain_password.to_s.strip.empty?
+
+    if has_keychain_name
+      raise "keychain_password is required when keychain_name is set." unless has_keychain_password
+
+      fastlane.create_keychain(
+        name: keychain_name,
+        password: keychain_password,
+        default_keychain: false,
+        unlock: true,
+        timeout: 3600,
+        lock_when_sleeps: false,
+        add_to_search_list: true
+      )
+    elsif ENV["CI"] == "true"
+      fastlane.setup_ci(force: true)
     end
 
     match_params = {
@@ -112,8 +124,8 @@ module MobileShared
     if git_basic_authorization && !git_basic_authorization.to_s.strip.empty?
       match_params[:git_basic_authorization] = git_basic_authorization
     end
-    match_params[:keychain_name] = keychain_name if keychain_name && !keychain_name.to_s.strip.empty?
-    match_params[:keychain_password] = keychain_password if keychain_password && !keychain_password.to_s.strip.empty?
+    match_params[:keychain_name] = keychain_name if has_keychain_name
+    match_params[:keychain_password] = keychain_password if has_keychain_password
 
     fastlane.match(**match_params)
   end
@@ -126,16 +138,59 @@ module MobileShared
     output_directory:,
     output_name:,
     xcodeproj: nil,
+    bundle_identifier: nil,
+    match_type: "appstore",
+    team_id: nil,
     build_number: nil,
     configuration: "Release"
   )
+    resolved_xcodeproj =
+      if xcodeproj && !xcodeproj.to_s.strip.empty?
+        xcodeproj
+      elsif workspace && workspace.to_s.end_with?(".xcworkspace")
+        workspace.to_s.sub(/\.xcworkspace\z/, ".xcodeproj")
+      end
+
     if build_number
       inc_params = { build_number: build_number.to_s }
-      inc_params[:xcodeproj] = xcodeproj if xcodeproj && !xcodeproj.to_s.strip.empty?
+      inc_params[:xcodeproj] = resolved_xcodeproj if resolved_xcodeproj && !resolved_xcodeproj.strip.empty?
       fastlane.increment_build_number(**inc_params)
     end
 
-    fastlane.gym(
+    export_options = nil
+    if bundle_identifier && !bundle_identifier.to_s.strip.empty?
+      profile_name = ENV["sigh_#{bundle_identifier}_#{match_type}_profile-name"]
+      resolved_team_id =
+        if team_id && !team_id.to_s.strip.empty?
+          team_id
+        else
+          ENV["sigh_#{bundle_identifier}_#{match_type}_team-id"]
+        end
+
+      if profile_name && !profile_name.strip.empty?
+        if resolved_xcodeproj && !resolved_xcodeproj.strip.empty?
+          signing_params = {
+            use_automatic_signing: false,
+            path: resolved_xcodeproj,
+            bundle_identifier: bundle_identifier,
+            code_sign_identity: "Apple Distribution",
+            profile_name: profile_name,
+            build_configurations: [configuration]
+          }
+          signing_params[:team_id] = resolved_team_id if resolved_team_id && !resolved_team_id.strip.empty?
+          fastlane.update_code_signing_settings(**signing_params)
+        end
+
+        export_options = {
+          signingStyle: "manual",
+          provisioningProfiles: {
+            bundle_identifier => profile_name
+          }
+        }
+      end
+    end
+
+    gym_params = {
       workspace: workspace,
       scheme: scheme,
       configuration: configuration,
@@ -143,7 +198,10 @@ module MobileShared
       output_directory: output_directory,
       output_name: output_name,
       clean: true
-    )
+    }
+    gym_params[:export_options] = export_options if export_options
+
+    fastlane.gym(**gym_params)
   end
 
   def upload_ios_ipa(
@@ -203,6 +261,8 @@ module MobileShared
       )
       track_max = Array(codes).map(&:to_i).max || 0
       max_code = track_max if track_max > max_code
+    rescue NoMethodError, NameError, ArgumentError
+      raise
     rescue StandardError
       # Tracks that have never received a release return an error from Play API; ignore safely.
       next
@@ -279,9 +339,9 @@ module MobileShared
         config = MobileShared.load_release_config(options[:config])
         channel = options[:channel] || MobileShared.require_env!("MOBILE_RELEASE_CHANNEL")
         ios_cfg = MobileShared.channel_config(config, channel).fetch("ios")
-        api_key = MobileShared.load_asc_api_key(self)
+        api_key = MobileShared.load_asc_api_key(ctx)
         next_number = MobileShared.next_ios_build_number(
-          self,
+          ctx,
           bundle_identifier: ios_cfg.fetch("bundleIdentifier"),
           api_key: api_key,
           version: options[:version]
@@ -296,7 +356,7 @@ module MobileShared
         channel = options[:channel] || MobileShared.require_env!("MOBILE_RELEASE_CHANNEL")
         ios_cfg = MobileShared.channel_config(config, channel).fetch("ios")
         ios_global = config.fetch("ios", {})
-        api_key = MobileShared.load_asc_api_key(self)
+        api_key = MobileShared.load_asc_api_key(ctx)
 
         env_match_url = ENV["MATCH_GIT_URL"]
         match_git_url =
@@ -306,13 +366,17 @@ module MobileShared
             ios_global["matchGitUrl"] || MobileShared.require_env!("MATCH_GIT_URL")
           end
 
+        bundle_id = ios_cfg.fetch("bundleIdentifier")
+        match_type = ios_cfg.fetch("matchType", "appstore")
+        team_id = ios_global["teamId"] || ENV["APPLE_TEAM_ID"]
+
         MobileShared.setup_ios_signing(
-          self,
-          bundle_identifier: ios_cfg.fetch("bundleIdentifier"),
-          match_type: ios_cfg.fetch("matchType", "appstore"),
+          ctx,
+          bundle_identifier: bundle_id,
+          match_type: match_type,
           match_git_url: match_git_url,
           api_key: api_key,
-          team_id: ios_global["teamId"] || ENV["APPLE_TEAM_ID"],
+          team_id: team_id,
           readonly: true,
           git_branch: ios_global["matchGitBranch"],
           git_basic_authorization: ENV["MATCH_GIT_BASIC_AUTHORIZATION"],
@@ -324,13 +388,16 @@ module MobileShared
         output_name = options[:output_name] || "#{ios_cfg.fetch('scheme')}.ipa"
 
         MobileShared.build_ios_ipa(
-          self,
+          ctx,
           workspace: options[:workspace] || ios_cfg.fetch("workspace"),
           xcodeproj: options[:xcodeproj] || ios_cfg["xcodeproj"],
           scheme: ios_cfg.fetch("scheme"),
           export_method: ios_cfg.fetch("exportMethod", "app-store"),
           output_directory: output_dir,
           output_name: output_name,
+          bundle_identifier: bundle_id,
+          match_type: match_type,
+          team_id: team_id,
           build_number: options[:build_number] || ENV["MOBILE_RELEASE_BUILD_NUMBER"]
         )
       end
@@ -342,16 +409,18 @@ module MobileShared
         ios_cfg = MobileShared.channel_config(config, channel).fetch("ios")
         ipa_path = options[:ipa] || MobileShared.require_env!("MOBILE_RELEASE_ARTIFACT_PATH")
         uploader = options[:uploader] || ios_cfg.fetch("uploader", "pilot")
-        api_key = uploader == "pilot" ? MobileShared.load_asc_api_key(self) : nil
+        api_key = uploader == "pilot" ? MobileShared.load_asc_api_key(ctx) : nil
+        wait_for_processing = ios_cfg.fetch("waitForProcessing", false)
 
         MobileShared.upload_ios_ipa(
-          self,
+          ctx,
           ipa_path: ipa_path,
           uploader: uploader,
           api_key: api_key,
           bundle_identifier: ios_cfg.fetch("bundleIdentifier"),
           testflight_groups: ios_cfg["testflightGroups"],
-          changelog: options[:changelog]
+          changelog: options[:changelog],
+          skip_waiting_for_build_processing: !wait_for_processing
         )
       end
     end
@@ -367,7 +436,7 @@ module MobileShared
         json_key = MobileShared.require_env!(json_key_env)
 
         next_code = MobileShared.next_android_version_code(
-          self,
+          ctx,
           package_name: android_cfg.fetch("applicationId"),
           json_key: json_key
         )
@@ -388,7 +457,7 @@ module MobileShared
         key_password = MobileShared.require_env!(android_global.fetch("keyPasswordEnv", "ANDROID_KEY_PASSWORD"))
 
         MobileShared.build_android_artifact(
-          self,
+          ctx,
           project_dir: options[:project_dir] || android_global.fetch("projectDir", "android"),
           task: options[:task] || android_cfg.fetch("gradleTask", "bundleRelease"),
           version_code: options[:build_number] || ENV["MOBILE_RELEASE_BUILD_NUMBER"],
@@ -411,7 +480,7 @@ module MobileShared
 
         is_apk = artifact_path.end_with?(".apk")
         MobileShared.upload_android_artifact(
-          self,
+          ctx,
           package_name: android_cfg.fetch("applicationId"),
           json_key: json_key,
           track: options[:track] || android_cfg.fetch("track", "internal"),

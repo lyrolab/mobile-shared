@@ -27,11 +27,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check Fastlane Ruby helper syntax
+      - name: Check Fastlane Ruby helper syntax and unit tests
         run: |
           ruby -c fastlane/lib/mobile_shared.rb
           ruby -c fastlane/templates/Fastfile
           ruby -c fastlane/templates/Appfile
+          ruby fastlane/test/mobile_shared_test.rb
 
   actionlint:
     runs-on: ubuntu-latest
