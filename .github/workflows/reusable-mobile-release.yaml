@@ -411,6 +411,17 @@ jobs:
             exit 1
           fi
 
+          expected_commit="$(git rev-parse HEAD)"
+          node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const expected = process.argv[2];
+            if (manifest.gitCommitSha !== expected) {
+              console.error(`::error::Artifact manifest gitCommitSha (${manifest.gitCommitSha}) does not match checked-out commit (${expected}).`);
+              process.exit(1);
+            }
+          ' "$manifest_path" "$expected_commit"
+
           {
             echo "dir=${dl_dir}"
             echo "manifest-path=${manifest_path}"
@@ -441,8 +452,7 @@ jobs:
           set -euo pipefail
 
           if [[ -n "$RELEASE_ARTIFACT_RUN_ID" ]]; then
-            expected_commit="$(git rev-parse HEAD)"
-            args=(release submit --channel "$RELEASE_PROFILE" --platform android --manifest "$RELEASE_ARTIFACT_MANIFEST" --expected-commit "$expected_commit")
+            args=(release submit --channel "$RELEASE_PROFILE" --platform android --manifest "$RELEASE_ARTIFACT_MANIFEST")
             if [[ -n "$RELEASE_ANDROID_TRACK" ]]; then
               args+=(--android-track "$RELEASE_ANDROID_TRACK")
             fi
@@ -773,6 +783,17 @@ jobs:
             exit 1
           fi
 
+          expected_commit="$(git rev-parse HEAD)"
+          node -e '
+            const fs = require("node:fs");
+            const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const expected = process.argv[2];
+            if (manifest.gitCommitSha !== expected) {
+              console.error(`::error::Artifact manifest gitCommitSha (${manifest.gitCommitSha}) does not match checked-out commit (${expected}).`);
+              process.exit(1);
+            }
+          ' "$manifest_path" "$expected_commit"
+
           {
             echo "dir=${dl_dir}"
             echo "manifest-path=${manifest_path}"
@@ -808,8 +829,7 @@ jobs:
           set -euo pipefail
 
           if [[ -n "$RELEASE_ARTIFACT_RUN_ID" ]]; then
-            expected_commit="$(git rev-parse HEAD)"
-            args=(release submit --channel "$RELEASE_PROFILE" --platform ios --manifest "$RELEASE_ARTIFACT_MANIFEST" --expected-commit "$expected_commit")
+            args=(release submit --channel "$RELEASE_PROFILE" --platform ios --manifest "$RELEASE_ARTIFACT_MANIFEST")
             if [[ -n "$RELEASE_IOS_UPLOADER" ]]; then
               args+=(--ios-uploader "$RELEASE_IOS_UPLOADER")
             fi
