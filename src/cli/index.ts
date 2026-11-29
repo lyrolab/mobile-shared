@@ -85,6 +85,8 @@ export {
   inspectArtifactFile,
   readReleaseManifest,
   RELEASE_MANIFEST_SCHEMA_VERSION,
+  resolveArtifactPath,
+  toManifestArtifactPath,
   writeReleaseManifest,
 } from "./release/manifest.js"
 export type {

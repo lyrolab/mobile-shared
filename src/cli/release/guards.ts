@@ -2,7 +2,7 @@ import { existsSync } from "node:fs"
 
 import type { ConcretePlatform } from "../args.js"
 import type { ChannelReleaseConfig } from "./config.js"
-import { computeFileSha256, type ReleaseManifest } from "./manifest.js"
+import { computeFileSha256, resolveArtifactPath, type ReleaseManifest } from "./manifest.js"
 
 export class ReleaseGuardError extends Error {
   readonly code:
@@ -38,12 +38,20 @@ export function assertMonotonicBuildNumber(
 
 export async function assertManifestReadyForSubmit(params: {
   manifest: ReleaseManifest
+  manifestPath?: string
   targetChannel: string
   channelConfig: ChannelReleaseConfig
   platforms: ConcretePlatform[]
   verifyArtifactSha?: boolean
 }): Promise<void> {
-  const { manifest, targetChannel, channelConfig, platforms, verifyArtifactSha = true } = params
+  const {
+    manifest,
+    manifestPath,
+    targetChannel,
+    channelConfig,
+    platforms,
+    verifyArtifactSha = true,
+  } = params
 
   if (manifest.channel !== targetChannel) {
     throw new ReleaseGuardError(
@@ -75,7 +83,10 @@ export async function assertManifestReadyForSubmit(params: {
       }
 
       if (verifyArtifactSha) {
-        await assertArtifactShaMatches("ios", iosArtifact.path, iosArtifact.sha256)
+        const resolvedPath = manifestPath
+          ? resolveArtifactPath(manifestPath, iosArtifact.path)
+          : iosArtifact.path
+        await assertArtifactShaMatches("ios", resolvedPath, iosArtifact.sha256)
       }
     }
 
@@ -101,7 +112,10 @@ export async function assertManifestReadyForSubmit(params: {
       }
 
       if (verifyArtifactSha) {
-        await assertArtifactShaMatches("android", androidArtifact.path, androidArtifact.sha256)
+        const resolvedPath = manifestPath
+          ? resolveArtifactPath(manifestPath, androidArtifact.path)
+          : androidArtifact.path
+        await assertArtifactShaMatches("android", resolvedPath, androidArtifact.sha256)
       }
     }
   }

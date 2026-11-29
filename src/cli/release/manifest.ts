@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { createReadStream, existsSync } from "node:fs"
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
-import { dirname, resolve } from "node:path"
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
 
 import type { IosUploader } from "./config.js"
 
@@ -48,6 +48,23 @@ export function computeFileSha256(filePath: string): Promise<string> {
     stream.on("error", rejectPromise)
     stream.on("end", () => resolvePromise(hash.digest("hex")))
   })
+}
+
+export function resolveArtifactPath(manifestPath: string, artifactPath: string): string {
+  if (isAbsolute(artifactPath)) {
+    return artifactPath
+  }
+  return resolve(dirname(resolve(manifestPath)), artifactPath)
+}
+
+export function toManifestArtifactPath(manifestPath: string, artifactAbsolutePath: string): string {
+  const manifestDir = dirname(resolve(manifestPath))
+  const resolvedArtifact = resolve(artifactAbsolutePath)
+  const rel = relative(manifestDir, resolvedArtifact)
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+    return resolvedArtifact
+  }
+  return rel.split(sep).join("/")
 }
 
 export async function inspectArtifactFile(

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs"
-import { resolve } from "node:path"
+import { copyFile, mkdir } from "node:fs/promises"
+import { basename, resolve } from "node:path"
 
 import { getFastlaneHelpersPath } from "../../fastlane/index.js"
 import {
@@ -23,7 +24,9 @@ import { assertMonotonicBuildNumber } from "./guards.js"
 import {
   DEFAULT_RELEASE_MANIFEST_FILE,
   inspectArtifactFile,
+  readReleaseManifest,
   RELEASE_MANIFEST_SCHEMA_VERSION,
+  toManifestArtifactPath,
   writeReleaseManifest,
   type AndroidArtifactRecord,
   type IosArtifactRecord,
@@ -334,7 +337,7 @@ export async function runReleaseBuild(
       if (dryRun) {
         log(`[dry-run] ${buildInvocation.command} ${buildInvocation.args.join(" ")}`)
         iosArtifact = {
-          path: ipaPath,
+          path: toManifestArtifactPath(manifestPath, ipaPath),
           sha256: "0".repeat(64),
           sizeBytes: 0,
           bundleIdentifier: iosCfg.bundleIdentifier,
@@ -350,7 +353,7 @@ export async function runReleaseBuild(
         })
         const inspected = await inspectArtifactFile(ipaPath)
         iosArtifact = {
-          path: inspected.path,
+          path: toManifestArtifactPath(manifestPath, inspected.path),
           sha256: inspected.sha256,
           sizeBytes: inspected.sizeBytes,
           bundleIdentifier: iosCfg.bundleIdentifier,
@@ -367,13 +370,14 @@ export async function runReleaseBuild(
         throw new Error(`Channel "${channel}" is missing Android configuration.`)
       }
       const expectedArtifactPath = resolveDefaultAndroidArtifactPath(cwd, config, channelConfig)
+      const stagedArtifactPath = resolve(platformOutputDir, basename(expectedArtifactPath))
       const fastlaneArgs = ["android", "build", `channel:${channel}`, `build_number:${buildNumber}`]
       const buildInvocation = resolveFastlaneInvocation(cwd, fastlaneArgs, platformEnv)
 
       if (dryRun) {
         log(`[dry-run] ${buildInvocation.command} ${buildInvocation.args.join(" ")}`)
         androidArtifact = {
-          path: expectedArtifactPath,
+          path: toManifestArtifactPath(manifestPath, stagedArtifactPath),
           sha256: "0".repeat(64),
           sizeBytes: 0,
           applicationId: androidCfg.applicationId,
@@ -386,9 +390,14 @@ export async function runReleaseBuild(
           env: buildInvocation.env,
           streamOutput: true,
         })
-        const inspected = await inspectArtifactFile(expectedArtifactPath)
+        await inspectArtifactFile(expectedArtifactPath)
+        if (resolve(expectedArtifactPath) !== stagedArtifactPath) {
+          await mkdir(platformOutputDir, { recursive: true })
+          await copyFile(expectedArtifactPath, stagedArtifactPath)
+        }
+        const inspected = await inspectArtifactFile(stagedArtifactPath)
         androidArtifact = {
-          path: inspected.path,
+          path: toManifestArtifactPath(manifestPath, inspected.path),
           sha256: inspected.sha256,
           sizeBytes: inspected.sizeBytes,
           applicationId: androidCfg.applicationId,
@@ -396,6 +405,18 @@ export async function runReleaseBuild(
           track: androidCfg.track ?? "internal",
         }
       }
+    }
+  }
+
+  let preservedArtifacts: ReleaseManifest["artifacts"] = {}
+  if (!dryRun && existsSync(manifestPath)) {
+    try {
+      const existing = await readReleaseManifest(manifestPath)
+      if (existing.channel === channel && existing.gitCommitSha === gitMeta.commitSha) {
+        preservedArtifacts = existing.artifacts
+      }
+    } catch {
+      // Ignore corrupt or incompatible prior manifests when writing a fresh build.
     }
   }
 
@@ -407,6 +428,7 @@ export async function runReleaseBuild(
     gitBranch: gitMeta.branch,
     createdAt: now().toISOString(),
     artifacts: {
+      ...preservedArtifacts,
       ...(iosArtifact ? { ios: iosArtifact } : {}),
       ...(androidArtifact ? { android: androidArtifact } : {}),
     },

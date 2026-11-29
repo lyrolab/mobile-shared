@@ -261,11 +261,6 @@ module MobileShared
       )
       track_max = Array(codes).map(&:to_i).max || 0
       max_code = track_max if track_max > max_code
-    rescue NoMethodError, NameError, ArgumentError
-      raise
-    rescue StandardError
-      # Tracks that have never received a release return an error from Play API; ignore safely.
-      next
     end
     max_code + 1
   end

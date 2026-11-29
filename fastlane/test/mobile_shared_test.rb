@@ -258,6 +258,25 @@ class MobileSharedFastlaneTest < Minitest::Test
         json_key: @play_json_path
       )
     end
+
+    empty_ctx = StubFastfileContext.new(play_codes: [])
+    assert_equal 1, MobileShared.next_android_version_code(
+      empty_ctx,
+      package_name: "com.example.app.preview",
+      json_key: @play_json_path
+    )
+
+    failing_ctx = Object.new
+    failing_ctx.define_singleton_method(:google_play_track_version_codes) do |**_kwargs|
+      raise "Google Play API 403 Forbidden"
+    end
+    assert_raises(RuntimeError) do
+      MobileShared.next_android_version_code(
+        failing_ctx,
+        package_name: "com.example.app.preview",
+        json_key: @play_json_path
+      )
+    end
   end
 
   def test_android_build_and_submit_invoke_gradle_and_supply_on_fastfile_context

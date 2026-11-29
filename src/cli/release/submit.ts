@@ -15,6 +15,7 @@ import { assertManifestReadyForSubmit } from "./guards.js"
 import {
   DEFAULT_RELEASE_MANIFEST_FILE,
   readReleaseManifest,
+  resolveArtifactPath,
   type ReleaseManifest,
 } from "./manifest.js"
 
@@ -111,6 +112,7 @@ export async function runReleaseSubmit(
   // Always enforce cross-channel, identifier, and exact SHA-256 integrity guards before uploading.
   await assertManifestReadyForSubmit({
     manifest,
+    manifestPath,
     targetChannel: channel,
     channelConfig,
     platforms,
@@ -132,13 +134,14 @@ export async function runReleaseSubmit(
       if (!iosArtifact) {
         throw new Error("Missing verified iOS artifact in manifest.")
       }
+      const resolvedIpaPath = resolveArtifactPath(manifestPath, iosArtifact.path)
       const uploader =
         options.iosUploader ?? iosArtifact.uploader ?? channelConfig.ios?.uploader ?? "pilot"
       const args = [
         "ios",
         "submit",
         `channel:${channel}`,
-        `ipa:${iosArtifact.path}`,
+        `ipa:${resolvedIpaPath}`,
         `uploader:${uploader}`,
       ]
       if (options.changelog) {
@@ -146,7 +149,7 @@ export async function runReleaseSubmit(
       }
       const submitInvocation = resolveFastlaneInvocation(cwd, args, {
         ...mergedEnv,
-        MOBILE_RELEASE_ARTIFACT_PATH: iosArtifact.path,
+        MOBILE_RELEASE_ARTIFACT_PATH: resolvedIpaPath,
       })
 
       if (dryRun) {
@@ -165,18 +168,19 @@ export async function runReleaseSubmit(
       if (!androidArtifact) {
         throw new Error("Missing verified Android artifact in manifest.")
       }
+      const resolvedAndroidPath = resolveArtifactPath(manifestPath, androidArtifact.path)
       const track =
         options.androidTrack ?? androidArtifact.track ?? channelConfig.android?.track ?? "internal"
       const args = [
         "android",
         "submit",
         `channel:${channel}`,
-        `artifact:${androidArtifact.path}`,
+        `artifact:${resolvedAndroidPath}`,
         `track:${track}`,
       ]
       const submitInvocation = resolveFastlaneInvocation(cwd, args, {
         ...mergedEnv,
-        MOBILE_RELEASE_ARTIFACT_PATH: androidArtifact.path,
+        MOBILE_RELEASE_ARTIFACT_PATH: resolvedAndroidPath,
       })
 
       if (dryRun) {
