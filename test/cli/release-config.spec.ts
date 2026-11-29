@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vitest"
+
+import { defineMobileReleaseConfig, validateMobileReleaseConfig } from "../../src/cli/index.js"
+
+describe("validateMobileReleaseConfig", () => {
+  it("accepts a valid self-hosted Fastlane release configuration", () => {
+    const config = defineMobileReleaseConfig({
+      appName: "ExampleApp",
+      ios: { matchGitUrl: "git@github.com:example-org/certs.git", teamId: "ABCDE12345" },
+      channels: {
+        preview: {
+          env: { APP_VARIANT: "preview" },
+          ios: {
+            bundleIdentifier: "com.example.app.preview",
+            scheme: "ExampleAppPreview",
+            workspace: "ios/ExampleAppPreview.xcworkspace",
+          },
+          android: {
+            applicationId: "com.example.app.preview",
+            track: "internal",
+          },
+        },
+      },
+    })
+
+    expect(config.outputDir).toBe("build/releases")
+    expect(config.channels.preview?.ios?.uploader).toBe("pilot")
+    expect(config.channels.preview?.android?.gradleTask).toBe("bundleRelease")
+  })
+
+  it("rejects EAS / expo.dev cloud fields", () => {
+    expect(() =>
+      validateMobileReleaseConfig({
+        appName: "ExampleApp",
+        eas: { projectId: "123" },
+        channels: {
+          production: {
+            android: { applicationId: "com.example.app" },
+          },
+        },
+      }),
+    ).toThrow(/expo\.dev/i)
+  })
+
+  it("rejects channels with neither ios nor android config", () => {
+    expect(() =>
+      validateMobileReleaseConfig({
+        appName: "ExampleApp",
+        channels: { production: {} },
+      }),
+    ).toThrow(/at least one platform/i)
+  })
+})

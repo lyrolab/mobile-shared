@@ -1,0 +1,223 @@
+name: Reusable Mobile OTA
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: "Directory containing the Expo mobile app (relative to repository root)."
+        type: string
+        required: false
+        default: "."
+      channel:
+        description: "Optional OTA channel name (passed to eoas publish --channel)."
+        type: string
+        required: false
+        default: ""
+      branch:
+        description: "Target xprem OTA branch name."
+        type: string
+        required: true
+      rollout-percentage:
+        description: "Optional progressive rollout percentage (integer 1-99) for publish."
+        type: string
+        required: false
+        default: ""
+      env-var-name:
+        description: "Optional environment variable name injected for Expo config resolution (e.g. APP_VARIANT)."
+        type: string
+        required: false
+        default: ""
+      env-var-value:
+        description: "Value for env-var-name when env-var-name is set."
+        type: string
+        required: false
+        default: ""
+      runner:
+        description: "GitHub Actions runner label (e.g. ubuntu-latest or a custom runner)."
+        type: string
+        required: false
+        default: "ubuntu-latest"
+      sentry-enabled:
+        description: "Upload Hermes sourcemaps to Sentry after a successful OTA publish."
+        type: boolean
+        required: false
+        default: false
+      action:
+        description: "OTA operation to perform: publish or rollback."
+        type: string
+        required: false
+        default: "publish"
+      platform:
+        description: "Target platform: all, ios, or android."
+        type: string
+        required: false
+        default: "all"
+      message:
+        description: "Optional update message override (defaults to latest git commit message)."
+        type: string
+        required: false
+        default: ""
+      output-dir:
+        description: "Export output directory relative to working-directory."
+        type: string
+        required: false
+        default: "dist"
+      server-url:
+        description: "Optional xprem server URL override (defaults to updates.url in Expo config)."
+        type: string
+        required: false
+        default: ""
+      node-version:
+        description: "Node.js version to install."
+        type: string
+        required: false
+        default: "22"
+      pnpm-version:
+        description: "pnpm version to install (leave empty to read packageManager from package.json)."
+        type: string
+        required: false
+        default: ""
+      mobile-shared-version:
+        description: "Fallback @lyrolab/mobile-shared version when not installed in consumer workspace."
+        type: string
+        required: false
+        default: "latest"
+      sentry-org:
+        description: "Optional SENTRY_ORG override when sentry-enabled is true."
+        type: string
+        required: false
+        default: ""
+      sentry-project:
+        description: "Optional SENTRY_PROJECT override when sentry-enabled is true."
+        type: string
+        required: false
+        default: ""
+      sentry-url:
+        description: "Optional SENTRY_URL override when sentry-enabled is true."
+        type: string
+        required: false
+        default: ""
+    secrets:
+      xprem-token:
+        description: "xprem control-plane CLI token (mapped to EOO_TOKEN for eoas)."
+        required: true
+      sentry-auth-token:
+        description: "Sentry auth token required when sentry-enabled is true."
+        required: false
+
+jobs:
+  ota:
+    name: Mobile OTA (${{ inputs.action }} -> ${{ inputs.branch }})
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ inputs.pnpm-version }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate workflow inputs
+        shell: bash
+        env:
+          OTA_ACTION: ${{ inputs.action }}
+          OTA_PLATFORM: ${{ inputs.platform }}
+          OTA_ENV_NAME: ${{ inputs.env-var-name }}
+          OTA_ROLLOUT: ${{ inputs.rollout-percentage }}
+          OTA_SENTRY_ENABLED: ${{ inputs.sentry-enabled }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.sentry-auth-token }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$OTA_ACTION" != "publish" && "$OTA_ACTION" != "rollback" ]]; then
+            echo "::error::Invalid action '$OTA_ACTION'. Expected 'publish' or 'rollback'."
+            exit 1
+          fi
+
+          if [[ "$OTA_PLATFORM" != "all" && "$OTA_PLATFORM" != "ios" && "$OTA_PLATFORM" != "android" ]]; then
+            echo "::error::Invalid platform '$OTA_PLATFORM'. Expected 'all', 'ios', or 'android'."
+            exit 1
+          fi
+
+          if [[ -n "$OTA_ENV_NAME" && ! "$OTA_ENV_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+            echo "::error::Invalid env-var-name '$OTA_ENV_NAME'."
+            exit 1
+          fi
+
+          if [[ -n "$OTA_ROLLOUT" ]]; then
+            if [[ ! "$OTA_ROLLOUT" =~ ^[0-9]+$ ]] || (( OTA_ROLLOUT < 1 || OTA_ROLLOUT > 99 )); then
+              echo "::error::rollout-percentage must be an integer between 1 and 99 (got '$OTA_ROLLOUT')."
+              exit 1
+            fi
+          fi
+
+          if [[ "$OTA_ACTION" == "publish" && "$OTA_SENTRY_ENABLED" == "true" && -z "$SENTRY_AUTH_TOKEN" ]]; then
+            echo "::error::sentry-auth-token secret is required when sentry-enabled is true."
+            exit 1
+          fi
+
+      - name: Run mobile-shared OTA command
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          XPREM_TOKEN: ${{ secrets.xprem-token }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.sentry-auth-token }}
+          SENTRY_ORG: ${{ inputs.sentry-org }}
+          SENTRY_PROJECT: ${{ inputs.sentry-project }}
+          SENTRY_URL: ${{ inputs.sentry-url }}
+          OTA_ACTION: ${{ inputs.action }}
+          OTA_BRANCH: ${{ inputs.branch }}
+          OTA_CHANNEL: ${{ inputs.channel }}
+          OTA_PLATFORM: ${{ inputs.platform }}
+          OTA_ROLLOUT: ${{ inputs.rollout-percentage }}
+          OTA_ENV_NAME: ${{ inputs.env-var-name }}
+          OTA_ENV_VALUE: ${{ inputs.env-var-value }}
+          OTA_SENTRY_ENABLED: ${{ inputs.sentry-enabled }}
+          OTA_MESSAGE: ${{ inputs.message }}
+          OTA_OUTPUT_DIR: ${{ inputs.output-dir }}
+          OTA_SERVER_URL: ${{ inputs.server-url }}
+          MOBILE_SHARED_VERSION: ${{ inputs.mobile-shared-version }}
+        run: |
+          set -euo pipefail
+
+          args=(ota "$OTA_ACTION" --branch "$OTA_BRANCH" --platform "$OTA_PLATFORM")
+
+          if [[ -n "$OTA_SERVER_URL" ]]; then
+            args+=(--server-url "$OTA_SERVER_URL")
+          fi
+
+          if [[ -n "$OTA_ENV_NAME" ]]; then
+            args+=(--env "${OTA_ENV_NAME}=${OTA_ENV_VALUE}")
+          fi
+
+          if [[ "$OTA_ACTION" == "publish" ]]; then
+            args+=(--output-dir "$OTA_OUTPUT_DIR")
+            if [[ -n "$OTA_CHANNEL" ]]; then
+              args+=(--channel "$OTA_CHANNEL")
+            fi
+            if [[ -n "$OTA_ROLLOUT" ]]; then
+              args+=(--rollout-percentage "$OTA_ROLLOUT")
+            fi
+            if [[ -n "$OTA_MESSAGE" ]]; then
+              args+=(--message "$OTA_MESSAGE")
+            fi
+            if [[ "$OTA_SENTRY_ENABLED" == "true" ]]; then
+              args+=(--sentry)
+            fi
+          fi
+
+          if pnpm exec mobile-shared --version >/dev/null 2>&1; then
+            pnpm exec mobile-shared "${args[@]}"
+          else
+            pnpm dlx "@lyrolab/mobile-shared@${MOBILE_SHARED_VERSION}" "${args[@]}"
+          fi
