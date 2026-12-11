@@ -417,7 +417,7 @@ jobs:
             const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
             const expected = process.argv[2];
             if (manifest.gitCommitSha !== expected) {
-              console.error(`::error::Artifact manifest gitCommitSha (${manifest.gitCommitSha}) does not match checked-out commit (${expected}).`);
+              console.error("::error::Artifact manifest gitCommitSha (" + manifest.gitCommitSha + ") does not match checked-out commit (" + expected + ").");
               process.exit(1);
             }
           ' "$manifest_path" "$expected_commit"
@@ -789,7 +789,7 @@ jobs:
             const manifest = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
             const expected = process.argv[2];
             if (manifest.gitCommitSha !== expected) {
-              console.error(`::error::Artifact manifest gitCommitSha (${manifest.gitCommitSha}) does not match checked-out commit (${expected}).`);
+              console.error("::error::Artifact manifest gitCommitSha (" + manifest.gitCommitSha + ") does not match checked-out commit (" + expected + ").");
               process.exit(1);
             }
           ' "$manifest_path" "$expected_commit"
