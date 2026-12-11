@@ -68,6 +68,7 @@ export type {
   AndroidGlobalReleaseConfig,
   ChannelReleaseConfig,
   IosChannelReleaseConfig,
+  IosExtensionReleaseConfig,
   IosGlobalReleaseConfig,
   IosUploader,
   MobileReleaseConfig,

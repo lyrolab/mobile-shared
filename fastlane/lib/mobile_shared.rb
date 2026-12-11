@@ -86,8 +86,10 @@ module MobileShared
     match_type:,
     match_git_url:,
     api_key:,
+    extra_bundle_identifiers: [],
     team_id: nil,
     readonly: true,
+    force: false,
     git_branch: nil,
     git_basic_authorization: nil,
     keychain_name: nil,
@@ -112,13 +114,20 @@ module MobileShared
       fastlane.setup_ci(force: true)
     end
 
+    identifiers = ([bundle_identifier] + Array(extra_bundle_identifiers))
+                  .map { |id| id.to_s.strip }
+                  .reject(&:empty?)
+                  .uniq
+    app_identifier = identifiers.length == 1 ? identifiers.first : identifiers
+
     match_params = {
       type: match_type,
-      app_identifier: bundle_identifier,
+      app_identifier: app_identifier,
       git_url: match_git_url,
       readonly: readonly,
       api_key: api_key
     }
+    match_params[:force] = true if force
     match_params[:team_id] = team_id if team_id && !team_id.to_s.strip.empty?
     match_params[:git_branch] = git_branch if git_branch && !git_branch.to_s.strip.empty?
     if git_basic_authorization && !git_basic_authorization.to_s.strip.empty?
@@ -139,6 +148,7 @@ module MobileShared
     output_name:,
     xcodeproj: nil,
     bundle_identifier: nil,
+    extensions: [],
     match_type: "appstore",
     team_id: nil,
     build_number: nil,
@@ -157,6 +167,16 @@ module MobileShared
       fastlane.increment_build_number(**inc_params)
     end
 
+    normalized_extensions = Array(extensions).map do |ext|
+      target = (ext["target"] || ext[:target]).to_s.strip
+      ext_bundle_id = (ext["bundleIdentifier"] || ext[:bundleIdentifier] || ext[:bundle_identifier]).to_s.strip
+      if target.empty? || ext_bundle_id.empty?
+        raise "Each iOS extension must specify non-empty 'target' and 'bundleIdentifier'."
+      end
+
+      { target: target, bundle_identifier: ext_bundle_id }
+    end
+
     export_options = nil
     if bundle_identifier && !bundle_identifier.to_s.strip.empty?
       profile_name = ENV["sigh_#{bundle_identifier}_#{match_type}_profile-name"]
@@ -168,6 +188,10 @@ module MobileShared
         end
 
       if profile_name && !profile_name.strip.empty?
+        provisioning_profiles = {
+          bundle_identifier => profile_name
+        }
+
         if resolved_xcodeproj && !resolved_xcodeproj.strip.empty?
           signing_params = {
             use_automatic_signing: false,
@@ -177,15 +201,46 @@ module MobileShared
             profile_name: profile_name,
             build_configurations: [configuration]
           }
+          signing_params[:targets] = [scheme] unless normalized_extensions.empty?
           signing_params[:team_id] = resolved_team_id if resolved_team_id && !resolved_team_id.strip.empty?
           fastlane.update_code_signing_settings(**signing_params)
         end
 
+        normalized_extensions.each do |ext|
+          ext_bundle_id = ext[:bundle_identifier]
+          ext_profile_name = ENV["sigh_#{ext_bundle_id}_#{match_type}_profile-name"]
+          if ext_profile_name.nil? || ext_profile_name.strip.empty?
+            raise "Missing provisioning profile for iOS extension '#{ext[:target]}' (#{ext_bundle_id}). " \
+                  "Run fastlane match (#{match_type}) for all app and extension bundle identifiers."
+          end
+
+          ext_team_id =
+            if resolved_team_id && !resolved_team_id.strip.empty?
+              resolved_team_id
+            else
+              ENV["sigh_#{ext_bundle_id}_#{match_type}_team-id"]
+            end
+
+          if resolved_xcodeproj && !resolved_xcodeproj.strip.empty?
+            ext_signing_params = {
+              use_automatic_signing: false,
+              path: resolved_xcodeproj,
+              targets: [ext[:target]],
+              bundle_identifier: ext_bundle_id,
+              code_sign_identity: "Apple Distribution",
+              profile_name: ext_profile_name,
+              build_configurations: [configuration]
+            }
+            ext_signing_params[:team_id] = ext_team_id if ext_team_id && !ext_team_id.strip.empty?
+            fastlane.update_code_signing_settings(**ext_signing_params)
+          end
+
+          provisioning_profiles[ext_bundle_id] = ext_profile_name
+        end
+
         export_options = {
           signingStyle: "manual",
-          provisioningProfiles: {
-            bundle_identifier => profile_name
-          }
+          provisioningProfiles: provisioning_profiles
         }
       end
     end
@@ -364,12 +419,15 @@ module MobileShared
           end
 
         bundle_id = ios_cfg.fetch("bundleIdentifier")
+        extensions = ios_cfg.fetch("extensions", [])
+        extension_bundle_ids = extensions.map { |ext| ext.fetch("bundleIdentifier") }
         match_type = ios_cfg.fetch("matchType", "appstore")
         team_id = ios_global["teamId"] || ENV["APPLE_TEAM_ID"]
 
         MobileShared.setup_ios_signing(
           ctx,
           bundle_identifier: bundle_id,
+          extra_bundle_identifiers: extension_bundle_ids,
           match_type: match_type,
           match_git_url: match_git_url,
           api_key: api_key,
@@ -393,9 +451,50 @@ module MobileShared
           output_directory: output_dir,
           output_name: output_name,
           bundle_identifier: bundle_id,
+          extensions: extensions,
           match_type: match_type,
           team_id: team_id,
           build_number: options[:build_number] || ENV["MOBILE_RELEASE_BUILD_NUMBER"]
+        )
+      end
+
+      ctx.desc "Generate or refresh Fastlane match signing profiles for app and extension bundle IDs"
+      ctx.lane :sync_signing do |options|
+        config = MobileShared.load_release_config(options[:config])
+        channel = options[:channel] || MobileShared.require_env!("MOBILE_RELEASE_CHANNEL")
+        ios_cfg = MobileShared.channel_config(config, channel).fetch("ios")
+        ios_global = config.fetch("ios", {})
+        api_key = MobileShared.load_asc_api_key(ctx)
+
+        env_match_url = ENV["MATCH_GIT_URL"]
+        match_git_url =
+          if env_match_url && !env_match_url.strip.empty?
+            env_match_url.strip
+          else
+            ios_global["matchGitUrl"] || MobileShared.require_env!("MATCH_GIT_URL")
+          end
+
+        bundle_id = ios_cfg.fetch("bundleIdentifier")
+        extensions = ios_cfg.fetch("extensions", [])
+        extension_bundle_ids = extensions.map { |ext| ext.fetch("bundleIdentifier") }
+        match_type = ios_cfg.fetch("matchType", "appstore")
+        team_id = ios_global["teamId"] || ENV["APPLE_TEAM_ID"]
+        force = options[:force] == true || options[:force].to_s == "true"
+
+        MobileShared.setup_ios_signing(
+          ctx,
+          bundle_identifier: bundle_id,
+          extra_bundle_identifiers: extension_bundle_ids,
+          match_type: match_type,
+          match_git_url: match_git_url,
+          api_key: api_key,
+          team_id: team_id,
+          readonly: false,
+          force: force,
+          git_branch: ios_global["matchGitBranch"],
+          git_basic_authorization: ENV["MATCH_GIT_BASIC_AUTHORIZATION"],
+          keychain_name: ENV["MATCH_KEYCHAIN_NAME"],
+          keychain_password: ENV["MATCH_KEYCHAIN_PASSWORD"]
         )
       end
 
