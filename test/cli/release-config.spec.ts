@@ -62,6 +62,63 @@ describe("validateMobileReleaseConfig", () => {
     ).toThrow(/expo\.dev/i)
   })
 
+  it("accepts optional iOS extension targets and rejects invalid or duplicate entries", () => {
+    const config = defineMobileReleaseConfig({
+      appName: "ExampleApp",
+      channels: {
+        preview: {
+          ios: {
+            bundleIdentifier: "com.example.app",
+            scheme: "ExampleApp",
+            workspace: "ios/ExampleApp.xcworkspace",
+            extensions: [
+              { target: "ExampleWidget", bundleIdentifier: "com.example.app.ExampleWidget" },
+            ],
+          },
+        },
+      },
+    })
+
+    expect(config.channels.preview?.ios?.extensions).toEqual([
+      { target: "ExampleWidget", bundleIdentifier: "com.example.app.ExampleWidget" },
+    ])
+
+    expect(() =>
+      validateMobileReleaseConfig({
+        appName: "ExampleApp",
+        channels: {
+          preview: {
+            ios: {
+              bundleIdentifier: "com.example.app",
+              scheme: "ExampleApp",
+              workspace: "ios/ExampleApp.xcworkspace",
+              extensions: [{ target: "ExampleWidget", bundleIdentifier: "com.example.app" }],
+            },
+          },
+        },
+      }),
+    ).toThrow(/duplicate iOS bundleIdentifier/i)
+
+    expect(() =>
+      validateMobileReleaseConfig({
+        appName: "ExampleApp",
+        channels: {
+          preview: {
+            ios: {
+              bundleIdentifier: "com.example.app",
+              scheme: "ExampleApp",
+              workspace: "ios/ExampleApp.xcworkspace",
+              extensions: [
+                { target: "ExampleWidget", bundleIdentifier: "com.example.app.a" },
+                { target: "ExampleWidget", bundleIdentifier: "com.example.app.b" },
+              ],
+            },
+          },
+        },
+      }),
+    ).toThrow(/duplicate iOS extension target/i)
+  })
+
   it("rejects channels with neither ios nor android config", () => {
     expect(() =>
       validateMobileReleaseConfig({

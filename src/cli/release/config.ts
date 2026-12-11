@@ -21,6 +21,11 @@ export interface AndroidGlobalReleaseConfig {
   serviceAccountJsonPathEnv?: string
 }
 
+export interface IosExtensionReleaseConfig {
+  target: string
+  bundleIdentifier: string
+}
+
 export interface IosChannelReleaseConfig {
   bundleIdentifier: string
   scheme: string
@@ -32,6 +37,7 @@ export interface IosChannelReleaseConfig {
   waitForProcessing?: boolean
   testflightGroups?: string[]
   outputName?: string
+  extensions?: IosExtensionReleaseConfig[]
 }
 
 export interface AndroidChannelReleaseConfig {
@@ -138,11 +144,51 @@ export function validateMobileReleaseConfig(raw: unknown): MobileReleaseConfig {
           `Invalid mobile release config: "channels.${name}.ios.waitForProcessing" must be a boolean.`,
         )
       }
+      const bundleIdentifier = assertNonEmptyString(
+        iosRaw.bundleIdentifier,
+        `channels.${name}.ios.bundleIdentifier`,
+      )
+      let extensions: IosExtensionReleaseConfig[] | undefined
+      if (iosRaw.extensions !== undefined) {
+        if (!Array.isArray(iosRaw.extensions)) {
+          throw new Error(
+            `Invalid mobile release config: "channels.${name}.ios.extensions" must be an array.`,
+          )
+        }
+        const seenTargets = new Set<string>()
+        const seenBundleIds = new Set<string>([bundleIdentifier])
+        extensions = iosRaw.extensions.map((entry, i) => {
+          if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+            throw new Error(
+              `Invalid mobile release config: "channels.${name}.ios.extensions[${i}]" must be an object.`,
+            )
+          }
+          const ext = entry as Record<string, unknown>
+          const target = assertNonEmptyString(
+            ext.target,
+            `channels.${name}.ios.extensions[${i}].target`,
+          )
+          const extBundleId = assertNonEmptyString(
+            ext.bundleIdentifier,
+            `channels.${name}.ios.extensions[${i}].bundleIdentifier`,
+          )
+          if (seenTargets.has(target)) {
+            throw new Error(
+              `Invalid mobile release config: duplicate iOS extension target "${target}" in "channels.${name}.ios.extensions".`,
+            )
+          }
+          if (seenBundleIds.has(extBundleId)) {
+            throw new Error(
+              `Invalid mobile release config: duplicate iOS bundleIdentifier "${extBundleId}" in "channels.${name}.ios.extensions".`,
+            )
+          }
+          seenTargets.add(target)
+          seenBundleIds.add(extBundleId)
+          return { target, bundleIdentifier: extBundleId }
+        })
+      }
       parsedChannel.ios = {
-        bundleIdentifier: assertNonEmptyString(
-          iosRaw.bundleIdentifier,
-          `channels.${name}.ios.bundleIdentifier`,
-        ),
+        bundleIdentifier,
         scheme: assertNonEmptyString(iosRaw.scheme, `channels.${name}.ios.scheme`),
         workspace: assertNonEmptyString(iosRaw.workspace, `channels.${name}.ios.workspace`),
         xcodeproj:
@@ -165,6 +211,7 @@ export function validateMobileReleaseConfig(raw: unknown): MobileReleaseConfig {
           typeof iosRaw.outputName === "string" && iosRaw.outputName.trim()
             ? iosRaw.outputName.trim()
             : undefined,
+        extensions,
       }
     }
 

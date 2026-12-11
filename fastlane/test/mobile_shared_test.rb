@@ -60,8 +60,10 @@ class StubFastfileContext
 
   def match(**kwargs)
     @calls << [:match, kwargs]
-    ENV["sigh_#{kwargs[:app_identifier]}_#{kwargs[:type]}_profile-name"] = "match AppStore #{kwargs[:app_identifier]}"
-    ENV["sigh_#{kwargs[:app_identifier]}_#{kwargs[:type]}_team-id"] = kwargs[:team_id] || "TEAM999999"
+    Array(kwargs[:app_identifier]).each do |id|
+      ENV["sigh_#{id}_#{kwargs[:type]}_profile-name"] = "match AppStore #{id}"
+      ENV["sigh_#{id}_#{kwargs[:type]}_team-id"] = kwargs[:team_id] || "TEAM999999"
+    end
   end
 
   def increment_build_number(**kwargs)
@@ -218,6 +220,113 @@ class MobileSharedFastlaneTest < Minitest::Test
         }
       },
       gym_call[:export_options]
+    )
+  end
+
+  def test_ios_build_signs_app_and_extensions_with_match_and_export_options
+    ext_config = File.join(@tmpdir, "ext-release.config.json")
+    File.write(
+      ext_config,
+      JSON.generate(
+        {
+          "appName" => "TimeCalendar",
+          "ios" => {
+            "matchGitUrl" => "git@github.com:example-org/certs.git",
+            "teamId" => "ABCDE12345"
+          },
+          "channels" => {
+            "preview" => {
+              "ios" => {
+                "bundleIdentifier" => "fr.samuelprak.timecalendar",
+                "scheme" => "TimeCalendar",
+                "workspace" => "ios/TimeCalendar.xcworkspace",
+                "xcodeproj" => "ios/TimeCalendar.xcodeproj",
+                "matchType" => "appstore",
+                "exportMethod" => "app-store",
+                "extensions" => [
+                  {
+                    "target" => "TimeCalendarWidget",
+                    "bundleIdentifier" => "fr.samuelprak.timecalendar.TimeCalendarWidget"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      )
+    )
+
+    ctx = StubFastfileContext.new
+    MobileShared.register_lanes!(ctx)
+    ctx.run_lane(:ios, :build, config: ext_config, channel: "preview", build_number: "99")
+
+    match_call = ctx.calls.find { |name, _| name == :match }[1]
+    assert_equal(
+      ["fr.samuelprak.timecalendar", "fr.samuelprak.timecalendar.TimeCalendarWidget"],
+      match_call[:app_identifier]
+    )
+    assert_equal true, match_call[:readonly]
+
+    signing_calls = ctx.calls.select { |name, _| name == :update_code_signing_settings }.map { |_, kw| kw }
+    assert_equal 2, signing_calls.length
+    assert_equal ["TimeCalendar"], signing_calls[0][:targets]
+    assert_equal "fr.samuelprak.timecalendar", signing_calls[0][:bundle_identifier]
+    assert_equal "match AppStore fr.samuelprak.timecalendar", signing_calls[0][:profile_name]
+    assert_equal ["TimeCalendarWidget"], signing_calls[1][:targets]
+    assert_equal "fr.samuelprak.timecalendar.TimeCalendarWidget", signing_calls[1][:bundle_identifier]
+    assert_equal "match AppStore fr.samuelprak.timecalendar.TimeCalendarWidget", signing_calls[1][:profile_name]
+
+    gym_call = ctx.calls.find { |name, _| name == :gym }[1]
+    assert_equal(
+      {
+        signingStyle: "manual",
+        provisioningProfiles: {
+          "fr.samuelprak.timecalendar" => "match AppStore fr.samuelprak.timecalendar",
+          "fr.samuelprak.timecalendar.TimeCalendarWidget" =>
+            "match AppStore fr.samuelprak.timecalendar.TimeCalendarWidget"
+        }
+      },
+      gym_call[:export_options]
+    )
+  end
+
+  def test_ios_sync_signing_runs_match_writable_for_app_and_extensions
+    ext_config = File.join(@tmpdir, "sync-release.config.json")
+    File.write(
+      ext_config,
+      JSON.generate(
+        {
+          "appName" => "TimeCalendar",
+          "ios" => { "matchGitUrl" => "git@github.com:example-org/certs.git" },
+          "channels" => {
+            "preview" => {
+              "ios" => {
+                "bundleIdentifier" => "fr.samuelprak.timecalendar",
+                "scheme" => "TimeCalendar",
+                "workspace" => "ios/TimeCalendar.xcworkspace",
+                "extensions" => [
+                  {
+                    "target" => "TimeCalendarWidget",
+                    "bundleIdentifier" => "fr.samuelprak.timecalendar.TimeCalendarWidget"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      )
+    )
+
+    ctx = StubFastfileContext.new
+    MobileShared.register_lanes!(ctx)
+    ctx.run_lane(:ios, :sync_signing, config: ext_config, channel: "preview", force: true)
+
+    match_call = ctx.calls.find { |name, _| name == :match }[1]
+    assert_equal false, match_call[:readonly]
+    assert_equal true, match_call[:force]
+    assert_equal(
+      ["fr.samuelprak.timecalendar", "fr.samuelprak.timecalendar.TimeCalendarWidget"],
+      match_call[:app_identifier]
     )
   end
 
