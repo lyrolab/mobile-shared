@@ -229,7 +229,7 @@ class MobileSharedFastlaneTest < Minitest::Test
       ext_config,
       JSON.generate(
         {
-          "appName" => "TimeCalendar",
+          "appName" => "ExampleApp",
           "ios" => {
             "matchGitUrl" => "git@github.com:example-org/certs.git",
             "teamId" => "ABCDE12345"
@@ -237,16 +237,16 @@ class MobileSharedFastlaneTest < Minitest::Test
           "channels" => {
             "preview" => {
               "ios" => {
-                "bundleIdentifier" => "fr.samuelprak.timecalendar",
-                "scheme" => "TimeCalendar",
-                "workspace" => "ios/TimeCalendar.xcworkspace",
-                "xcodeproj" => "ios/TimeCalendar.xcodeproj",
+                "bundleIdentifier" => "com.example.app",
+                "scheme" => "ExampleApp",
+                "workspace" => "ios/ExampleApp.xcworkspace",
+                "xcodeproj" => "ios/ExampleApp.xcodeproj",
                 "matchType" => "appstore",
                 "exportMethod" => "app-store",
                 "extensions" => [
                   {
-                    "target" => "TimeCalendarWidget",
-                    "bundleIdentifier" => "fr.samuelprak.timecalendar.TimeCalendarWidget"
+                    "target" => "ExampleAppWidget",
+                    "bundleIdentifier" => "com.example.app.ExampleAppWidget"
                   }
                 ]
               }
@@ -262,28 +262,28 @@ class MobileSharedFastlaneTest < Minitest::Test
 
     match_call = ctx.calls.find { |name, _| name == :match }[1]
     assert_equal(
-      ["fr.samuelprak.timecalendar", "fr.samuelprak.timecalendar.TimeCalendarWidget"],
+      ["com.example.app", "com.example.app.ExampleAppWidget"],
       match_call[:app_identifier]
     )
     assert_equal true, match_call[:readonly]
 
     signing_calls = ctx.calls.select { |name, _| name == :update_code_signing_settings }.map { |_, kw| kw }
     assert_equal 2, signing_calls.length
-    assert_equal ["TimeCalendar"], signing_calls[0][:targets]
-    assert_equal "fr.samuelprak.timecalendar", signing_calls[0][:bundle_identifier]
-    assert_equal "match AppStore fr.samuelprak.timecalendar", signing_calls[0][:profile_name]
-    assert_equal ["TimeCalendarWidget"], signing_calls[1][:targets]
-    assert_equal "fr.samuelprak.timecalendar.TimeCalendarWidget", signing_calls[1][:bundle_identifier]
-    assert_equal "match AppStore fr.samuelprak.timecalendar.TimeCalendarWidget", signing_calls[1][:profile_name]
+    assert_equal ["ExampleApp"], signing_calls[0][:targets]
+    assert_equal "com.example.app", signing_calls[0][:bundle_identifier]
+    assert_equal "match AppStore com.example.app", signing_calls[0][:profile_name]
+    assert_equal ["ExampleAppWidget"], signing_calls[1][:targets]
+    assert_equal "com.example.app.ExampleAppWidget", signing_calls[1][:bundle_identifier]
+    assert_equal "match AppStore com.example.app.ExampleAppWidget", signing_calls[1][:profile_name]
 
     gym_call = ctx.calls.find { |name, _| name == :gym }[1]
     assert_equal(
       {
         signingStyle: "manual",
         provisioningProfiles: {
-          "fr.samuelprak.timecalendar" => "match AppStore fr.samuelprak.timecalendar",
-          "fr.samuelprak.timecalendar.TimeCalendarWidget" =>
-            "match AppStore fr.samuelprak.timecalendar.TimeCalendarWidget"
+          "com.example.app" => "match AppStore com.example.app",
+          "com.example.app.ExampleAppWidget" =>
+            "match AppStore com.example.app.ExampleAppWidget"
         }
       },
       gym_call[:export_options]
@@ -296,18 +296,18 @@ class MobileSharedFastlaneTest < Minitest::Test
       ext_config,
       JSON.generate(
         {
-          "appName" => "TimeCalendar",
+          "appName" => "ExampleApp",
           "ios" => { "matchGitUrl" => "git@github.com:example-org/certs.git" },
           "channels" => {
             "preview" => {
               "ios" => {
-                "bundleIdentifier" => "fr.samuelprak.timecalendar",
-                "scheme" => "TimeCalendar",
-                "workspace" => "ios/TimeCalendar.xcworkspace",
+                "bundleIdentifier" => "com.example.app",
+                "scheme" => "ExampleApp",
+                "workspace" => "ios/ExampleApp.xcworkspace",
                 "extensions" => [
                   {
-                    "target" => "TimeCalendarWidget",
-                    "bundleIdentifier" => "fr.samuelprak.timecalendar.TimeCalendarWidget"
+                    "target" => "ExampleAppWidget",
+                    "bundleIdentifier" => "com.example.app.ExampleAppWidget"
                   }
                 ]
               }
@@ -325,7 +325,7 @@ class MobileSharedFastlaneTest < Minitest::Test
     assert_equal false, match_call[:readonly]
     assert_equal true, match_call[:force]
     assert_equal(
-      ["fr.samuelprak.timecalendar", "fr.samuelprak.timecalendar.TimeCalendarWidget"],
+      ["com.example.app", "com.example.app.ExampleAppWidget"],
       match_call[:app_identifier]
     )
   end
