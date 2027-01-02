@@ -424,7 +424,7 @@ describe("withIosSimulator", () => {
   it("knows when the app closed", async () => {
     const set = simulatorSet()
     let pid = process.pid
-    const { runner } = recordingRunner((line) =>
+    const { runner, lines } = recordingRunner((line) =>
       line.includes(" launch ") ? `com.example.app: ${pid}\n` : set.answer(line),
     )
     await withIosSimulator(options(), { runner }, async (device) => {
@@ -433,7 +433,10 @@ describe("withIosSimulator", () => {
       pid = 999_999_999
       await device.open({ name: "home" }, english)
       expect(await device.isShowingApp()).toBe(false)
+      await device.open({ name: "home" }, english)
     })
+    // Only the app that still ran has to be stopped.
+    expect(commandsOf(lines).filter((line) => line.startsWith("terminate"))).toHaveLength(1)
   })
 
   it("is no success when it is cancelled during the cleanup", async () => {

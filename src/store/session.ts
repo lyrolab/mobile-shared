@@ -123,7 +123,9 @@ export async function withSession<T>(
   return value as T
 }
 
-export const isRunning = (pid: number): boolean => {
+export const isRunning = (pid: number | undefined): boolean => {
+  // 0 would be this process group.
+  if (!pid) return false
   try {
     process.kill(pid, 0)
     return true

@@ -156,10 +156,12 @@ export async function withIosSimulator<T>(
     const report = join(container.stdout.trim(), "Documents", options.reportFile)
     const displayArgs = options.display ? [`--display=${options.display}`] : []
 
-    let appProcess = 0
+    let appProcess: number | undefined
     return use({
       throwIfCancelled: session.throwIfCancelled,
       async open(scene: CaptureScene, locale: CaptureLocale) {
+        // An app that is still running could write its old report again. simctl fails when none is.
+        if (isRunning(appProcess)) await simctl("terminate", udid, options.bundleId)
         await rm(report, { force: true })
         await simctl("ui", udid, "appearance", scene.appearance ?? "light")
         const launch = await simctl(
@@ -181,7 +183,7 @@ export async function withIosSimulator<T>(
         return parseCaptureReport(await readFile(report, "utf8").catch(() => undefined))
       },
       // The processes of a simulator are processes of the Mac.
-      isShowingApp: async () => appProcess > 0 && isRunning(appProcess),
+      isShowingApp: async () => isRunning(appProcess),
       async screenshot(path) {
         await simctl("io", udid, "screenshot", "--type=png", ...displayArgs, path)
       },
