@@ -1,5 +1,6 @@
 import { mkdir, readFile, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
+import { CommandExecutionError } from "../cli/runner.js"
 import {
   parseCaptureReport,
   type CaptureDependencies,
@@ -24,7 +25,10 @@ export interface IosSimulatorOptions {
   sceneArgument: string
   /** The file the app writes its report to, in its Documents folder. */
   reportFile: string
-  /** The time of the status bar, 9:41 by default. An iPad shows the date of a `Date` too. */
+  /**
+   * The time of the status bar, 9:41 by default. An iPad also shows the date, unless this Xcode
+   * refuses dates: the time is then 9:41, and the log says so.
+   */
   statusBarTime?: Date
   /** The display to capture on a device with several, as `simctl io enumerate` names it. */
   display?: string
@@ -35,11 +39,11 @@ export interface IosSimulatorOptions {
   foldHelperSource?: string
 }
 
-/** ISO 8601 in the time zone of this machine, which its simulators share. */
+/** In the time zone of this machine, which its simulators share. simctl wants the milliseconds. */
 function localIsoTime(date: Date): string {
   const offset = -date.getTimezoneOffset()
   const two = (value: number) => String(Math.trunc(Math.abs(value))).padStart(2, "0")
-  const local = new Date(date.getTime() + offset * 60_000).toISOString().slice(0, 19)
+  const local = new Date(date.getTime() + offset * 60_000).toISOString().slice(0, 23)
   return `${local}${offset < 0 ? "-" : "+"}${two(offset / 60)}:${two(offset % 60)}`
 }
 
@@ -149,8 +153,16 @@ export async function withIosSimulator<T>(
       if (angle === undefined || angle < 179)
         throw new Error(`the device did not unfold: its hinge is at ${angle ?? "no known"} degrees`)
     }
-    const time = options.statusBarTime ? localIsoTime(options.statusBarTime) : "9:41"
-    await simctl("status_bar", udid, "override", ...statusBar(time))
+    const setStatusBar = (time: string) =>
+      simctl("status_bar", udid, "override", ...statusBar(time))
+    if (options.statusBarTime)
+      await setStatusBar(localIsoTime(options.statusBarTime)).catch((error: unknown) => {
+        if (!(error instanceof CommandExecutionError)) throw error
+        const { log = console.log } = deps
+        log(`simctl refused the date of the status bar: ${error.stderr.trim()}`)
+        return setStatusBar("9:41")
+      })
+    else await setStatusBar("9:41")
     await simctl("install", udid, options.appPath)
     const container = await simctl("get_app_container", udid, options.bundleId, "data")
     const report = join(container.stdout.trim(), "Documents", options.reportFile)

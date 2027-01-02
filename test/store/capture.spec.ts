@@ -314,11 +314,26 @@ describe("withIosSimulator", () => {
       "launch --terminate-running-process UDID-1 com.example.app -scene home -AppleLanguages (fr-FR) -AppleLocale fr_FR",
     )
     expect(commands.find((command) => command.startsWith("status_bar"))).toMatch(
-      /--time 2027-01-12T09:41:00[+-]\d\d:\d\d /,
+      /--time 2027-01-12T09:41:00\.000[+-]\d\d:\d\d /,
     )
     expect(commands.slice(-2)).toEqual(["shutdown UDID-1", "delete UDID-1"])
     expect(set.devices).toEqual([])
     expect(runs.every((command) => (command?.isolatedTimeoutMs ?? 0) > 0)).toBe(true)
+  })
+
+  it("shows 9:41 when simctl refuses the date", async () => {
+    const { answer } = simulatorSet()
+    const { runner, lines } = recordingRunner((line) =>
+      line.includes("--time 2027") ? 1 : answer(line),
+    )
+    const log = vi.fn()
+    await withIosSimulator(
+      { ...options(), statusBarTime: new Date(2027, 0, 12, 9, 41) },
+      { runner, log },
+      async () => undefined,
+    )
+    expect(commandsOf(lines).some((line) => line.includes("--time 9:41 "))).toBe(true)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("refused the date"))
   })
 
   it("deletes the simulator when something fails, even if it cannot shut down", async () => {
