@@ -92,6 +92,11 @@ export function parseCaptureReport(text: string | undefined): CaptureReport | un
   }
 }
 
+/** An app that says nothing does not start: the other scenes would only wait in vain. */
+class SilentAppError extends Error {
+  override readonly name = "SilentAppError"
+}
+
 function throwOnProblems({ status, problems }: CaptureReport): void {
   if (status === "failed" || problems.length > 0)
     throw new Error(problems.join("; ") || "the app could not open the scene")
@@ -118,8 +123,9 @@ async function waitUntilReady(
     }
     await sleep(timings.intervalMs)
   }
-  const state = last ? `last report: ${JSON.stringify(last)}` : "the app reported nothing"
-  throw new Error(`not ready after ${timings.readyTimeoutMs / 1000} s, ${state}`)
+  const waited = `not ready after ${timings.readyTimeoutMs / 1000} s`
+  if (!last) throw new SilentAppError(`${waited}, the app reported nothing`)
+  throw new Error(`${waited}, last report: ${JSON.stringify(last)}`)
 }
 
 /** Takes screenshots until two in a row are the same image, and returns it. */
@@ -149,7 +155,8 @@ async function screenshotAtRest(
 /**
  * Captures every scene in every locale into `<outputDirectory>/<locale>/<scene>.png`, with the report
  * of the app beside it as `<scene>.json`. Each scene is tried once; a scene that fails leaves no
- * file, not even the one of an earlier capture, and the others are still captured.
+ * file, not even the one of an earlier capture, and the others are still captured, unless the app
+ * reported nothing at all.
  */
 export async function captureScenes(
   device: CaptureDevice,
@@ -201,6 +208,7 @@ export async function captureScenes(
         const reason = error instanceof Error ? error.message : String(error)
         failures.push({ scene: scene.name, locale: locale.name, reason })
         log(`failed ${locale.name}/${scene.name}: ${reason}`)
+        if (error instanceof SilentAppError) return failures
       } finally {
         await rm(pending, { recursive: true, force: true })
       }

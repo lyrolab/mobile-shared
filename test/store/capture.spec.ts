@@ -124,7 +124,6 @@ describe("captureScenes", () => {
     ["fails", (s: string) => ({ ...ready(s), status: "failed" as const }), "could not open"],
     ["is in another language", (s: string) => ready(s, "fr"), 'in "fr", expected "en"'],
     ["still shows another scene", () => ready("other"), "not ready after 60 s, last report"],
-    ["says nothing", () => undefined, "the app reported nothing"],
   ])("leaves no image and goes on when the app %s", async (_, reportOf, reason) => {
     const device = fakeDevice((scene) => (scene === "bad" ? reportOf(scene) : ready(scene)))
     const failures = await run(device, ["bad", "good"])
@@ -134,6 +133,14 @@ describe("captureScenes", () => {
     expect(device.opened).toEqual(["en/bad", "en/good"])
     expect(existsSync(join(directory, "en", "bad.png"))).toBe(false)
     expect(existsSync(join(directory, "en", "good.png"))).toBe(true)
+  })
+
+  it("stops after one scene when the app says nothing", async () => {
+    const device = fakeDevice(() => undefined)
+    expect(await run(device, ["home", "chat"], [english, french])).toEqual([
+      { scene: "home", locale: "en", reason: "not ready after 60 s, the app reported nothing" },
+    ])
+    expect(device.opened).toEqual(["en/home"])
   })
 
   it("removes the capture of an earlier run when a scene fails", async () => {
