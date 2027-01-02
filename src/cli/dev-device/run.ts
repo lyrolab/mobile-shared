@@ -67,6 +67,9 @@ interface Context {
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>
 }
 
+/** Longer than the 90 s `agent-device` gives its own requests. */
+const RELEASE_STEP_TIMEOUT_MS = 100_000
+
 const END_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"]
 
 /** The session ended because someone stopped it, not because something failed. */
@@ -308,13 +311,23 @@ export async function runDevDevice(
     // The release must come after the lease request is gone, and `starting` can still add cleanups.
     await starting.catch(() => {})
     for (const cleanup of cleanups) cleanup()
-    if (leaseRequested) {
-      const problems = await releaseSession(runner, session, { cwd, env })
-      log(
-        problems.length === 0
-          ? `Released session ${session}`
-          : `Could not release session ${session}: ${problems.join("; ")}`,
-      )
+    const problems = leaseRequested
+      ? await releaseSession(runner, session, {
+          cwd,
+          env,
+          isolatedTimeoutMs: RELEASE_STEP_TIMEOUT_MS,
+        })
+      : []
+    if (problems.length > 0) {
+      const config = options.configPath ? ` --config ${options.configPath}` : ""
+      const message = [
+        `Could not release session ${session}: ${problems.join("; ")}`,
+        `Its device may still be leased. Release it with: mobile-shared dev-device --release --platform ${platform}${config}`,
+      ].join("\n")
+      if (stoppedByUser) throw new Error(message, { cause: error })
+      log(message)
+    } else if (leaseRequested) {
+      log(`Released session ${session}`)
     }
     if (!stoppedByUser) throw error
   } finally {

@@ -291,7 +291,7 @@ What a run does:
 4. **Requests one lease and waits for it.** The request is made once. The command sets no deadline on it and never retries it; the lease service answers with a device or an error.
 5. **Opens the tunnels and the app**, then stays in the foreground.
 
-The device is leased for the duration of the run. While it lasts, drive the app with `agent-device --session <session>`. Every end of the run (Ctrl-C, `SIGTERM`, a closed terminal, Metro exiting, a failure) stops Metro and the tunnels and releases the device; a failure also prints its error and exits with code 1. `--release` frees a device whose run was killed.
+The device is leased for the duration of the run. While it lasts, drive the app with `agent-device --session <session>`. Every end of the run (Ctrl-C, `SIGTERM`, a closed terminal, Metro exiting, a failure) stops Metro and the tunnels and releases the device; a failure also prints its error and exits with code 1. A second Ctrl-C does not interrupt the release, whose two steps are limited to 100 seconds each. When the release fails, the command exits with code 1 and prints the `--release` command to run. `--release` also frees a device whose run was killed.
 
 #### Consumer Config (`dev-device.config.json`)
 

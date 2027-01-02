@@ -225,6 +225,38 @@ describe("a session", () => {
     expect(world.signals.listenerCount("SIGINT")).toBe(0)
   })
 
+  it("isolates both release steps from the terminal, with a time limit", async () => {
+    const { world, run, opened } = env
+    const session = run()
+    await opened()
+    world.signals.emit("SIGINT")
+    await session
+    const isolated = world.commands.filter(
+      (_line, index) => world.commandOptions[index]?.isolatedTimeoutMs !== undefined,
+    )
+    expect(isolated.map((line) => line.split(" ")[1])).toEqual(["close", "disconnect"])
+  })
+
+  it("fails with the command to run when the release fails after Ctrl-C", async () => {
+    const { world, run, opened } = env
+    world.handlers["agent-device disconnect"] = () => ({ exitCode: 1, stderr: "unreachable" })
+    const session = run()
+    const failure = expect(session).rejects.toThrow(
+      /disconnect: unreachable\n.*mobile-shared dev-device --release --platform android$/,
+    )
+    await opened()
+    world.signals.emit("SIGINT")
+    await failure
+  })
+
+  it("keeps the first error and logs the command to run when the release fails too", async () => {
+    const { world, run } = env
+    world.tunnelOutput = "TUNNEL_PORT_IN_USE"
+    world.handlers["agent-device disconnect"] = () => ({ exitCode: 1, stderr: "unreachable" })
+    await expect(run()).rejects.toThrow("Another lease already tunnels one of the ports")
+    expect(world.logs.at(-1)).toContain("mobile-shared dev-device --release --platform android")
+  })
+
   it("runs on iOS by default", async () => {
     const { world, run, opened } = env
     const archive = join(world.root, "client.tar.gz")
