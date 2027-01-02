@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process"
-import { runOrThrow } from "../cli/runner.js"
+import { connect } from "node:net"
 import {
   parseCaptureReport,
   type CaptureDependencies,
@@ -7,6 +7,7 @@ import {
   type CaptureLocale,
   type CaptureScene,
 } from "./capture.js"
+import { withSession } from "./session.js"
 
 export interface AndroidScreen {
   width: number
@@ -44,14 +45,14 @@ export type StartEmulator = (
   command: string,
   args: string[],
   env: NodeJS.ProcessEnv,
-) => { stop: () => void; exited: () => boolean }
+) => { stop: (signal: NodeJS.Signals) => void; exited: () => boolean }
 
 const spawnEmulator: StartEmulator = (command, args, env) => {
   const child = spawn(command, args, { env, stdio: ["ignore", "ignore", "inherit"] })
   let gone = false
   child.on("error", () => (gone = true))
   child.on("exit", () => (gone = true))
-  return { stop: () => void child.kill("SIGKILL"), exited: () => gone }
+  return { stop: (signal) => void child.kill(signal), exited: () => gone }
 }
 
 const DEMO = ["am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command"]
@@ -70,62 +71,109 @@ export function lastReportInLog(log: string, prefix: string) {
   return parseCaptureReport(line?.slice(line.indexOf(prefix) + prefix.length).trim())
 }
 
-/** Starts an emulator, installs the app, hands it to `use`, and always stops the emulator. */
+const isListening = (port: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const socket = connect({ port, host: "127.0.0.1" })
+    const answer = (listening: boolean) => {
+      socket.destroy()
+      resolve(listening)
+    }
+    socket.once("connect", () => answer(true))
+    socket.once("error", () => answer(false))
+    socket.setTimeout(2000, () => answer(false))
+  })
+
+/** One word for the shell of the device. */
+const quoted = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`
+
+/**
+ * Starts an emulator, installs the app, hands it to `use`, and stops the emulator, also after an
+ * error, a SIGINT or a SIGTERM.
+ */
 export async function withAndroidEmulator<T>(
   options: AndroidEmulatorOptions,
-  deps: CaptureDependencies & { startEmulator?: StartEmulator },
+  deps: CaptureDependencies & {
+    startEmulator?: StartEmulator
+    portInUse?: (port: number) => Promise<boolean>
+  },
   use: (device: AndroidCaptureDevice) => Promise<T>,
 ): Promise<T> {
   const {
-    runner,
     sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
     now = Date.now,
+    startEmulator = spawnEmulator,
+    portInUse = isListening,
   } = deps
-  const env = {
+  const { adbServerPort, port } = options
+  const merged: NodeJS.ProcessEnv = {
     ...(options.env ?? process.env),
-    ...(options.adbServerPort ? { ANDROID_ADB_SERVER_PORT: String(options.adbServerPort) } : {}),
+    // The emulator registers with this server.
+    ...(adbServerPort ? { ANDROID_ADB_SERVER_PORT: String(adbServerPort) } : {}),
   }
+  // ADB_SERVER_SOCKET would win over the port.
+  const { ADB_SERVER_SOCKET: _, ...env } = merged
   const adbCommand = options.adb ?? "adb"
-  const serial = `emulator-${options.port}`
-  const adb = (...args: string[]) =>
-    runOrThrow(runner, adbCommand, ["-s", serial, ...args], { streamOutput: false, env })
-  const shell = (...args: string[]) => adb("shell", ...args)
+  const server = adbServerPort ? ["-P", String(adbServerPort)] : []
+  const serial = `emulator-${port}`
 
-  const emulator = (deps.startEmulator ?? spawnEmulator)(
-    options.emulator ?? "emulator",
-    [
-      "-avd",
-      options.avd,
-      "-port",
-      String(options.port),
-      "-no-window",
-      "-no-audio",
-      "-no-boot-anim",
-      "-no-snapshot",
-      "-gpu",
-      "auto",
-    ],
-    env,
-  )
-  try {
+  return withSession(deps.runner, async (session, onEnd) => {
+    const adb = (...args: string[]) =>
+      session.run(adbCommand, [...server, "-s", serial, ...args], env)
+    const shell = (...args: string[]) => adb("shell", ...args)
+
+    // An emulator that already answers on this port is someone else's.
+    if (await portInUse(port)) throw new Error(`port ${port} is taken by another emulator`)
+    if (adbServerPort && !(await portInUse(adbServerPort)))
+      onEnd(async () => {
+        await session.cleanUp(adbCommand, [...server, "kill-server"], env)
+      })
+
+    const emulator = startEmulator(
+      options.emulator ?? "emulator",
+      [
+        "-avd",
+        options.avd,
+        "-port",
+        String(port),
+        "-no-window",
+        "-no-audio",
+        "-no-boot-anim",
+        "-no-snapshot",
+        "-gpu",
+        "auto",
+      ],
+      env,
+    )
+    onEnd(async () => {
+      for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+        if (emulator.exited()) return
+        emulator.stop(signal)
+        const deadline = now() + 15_000
+        while (!emulator.exited() && now() < deadline) await sleep(500)
+      }
+      if (!emulator.exited()) throw new Error("the emulator does not stop")
+    })
+
     const deadline = now() + (options.bootTimeoutMs ?? 300_000)
     for (;;) {
+      session.throwIfCancelled()
       if (emulator.exited()) throw new Error("the emulator stopped while starting")
       if (now() > deadline) throw new Error("the emulator did not start in time")
-      const answer = await runner.run(
-        adbCommand,
-        ["-s", serial, "shell", "getprop", "sys.boot_completed"],
-        { streamOutput: false, env },
-      )
-      if (answer.exitCode === 0 && answer.stdout.trim() === "1") break
+      // adb fails until the device answers.
+      const answer = await shell("getprop", "sys.boot_completed").catch(() => undefined)
+      if (answer?.stdout.trim() === "1") break
       await sleep(2000)
     }
-    for (const scale of ["window_animation_scale", "transition_animation_scale"])
+    for (const scale of [
+      "window_animation_scale",
+      "transition_animation_scale",
+      "animator_duration_scale",
+    ])
       await shell("settings", "put", "global", scale, "0")
     await shell("settings", "put", "global", "sysui_demo_allowed", "1")
     await adb("install", "-r", "-g", options.apkPath)
 
-    return await use({
+    return use({
       async setScreen({ width, height, density }) {
         await shell("wm", "size", `${width}x${height}`)
         await shell("wm", "density", String(density))
@@ -152,7 +200,7 @@ export async function withAndroidEmulator<T>(
           "-a",
           "android.intent.action.VIEW",
           "-d",
-          `'${url}'`,
+          quoted(url),
           options.applicationId,
         )
       },
@@ -166,12 +214,5 @@ export async function withAndroidEmulator<T>(
         await adb("pull", onDevice, path)
       },
     })
-  } finally {
-    await runner
-      .run(adbCommand, ["-s", serial, "emu", "kill"], { streamOutput: false, env })
-      .catch(() => undefined)
-    const deadline = now() + 20_000
-    while (!emulator.exited() && now() < deadline) await sleep(500)
-    if (!emulator.exited()) emulator.stop()
-  }
+  })
 }

@@ -50,6 +50,23 @@ describe("PNG files", () => {
     expect(() => decodePng(sixteenBit)).toThrow("bit depth 16")
   })
 
+  it("rejects an image cut short", () => {
+    const { rgba } = gradient(4, 4)
+    const short = encodeRgbaPng({ width: 4, height: 3, rgba: rgba.slice(0, 48) })
+    short.writeUInt32BE(4, 20)
+    expect(() => decodePng(short)).toThrow("incomplete")
+  })
+
+  it("does not take an image with a transparent colour for an opaque one", () => {
+    const opaque = encodeOpaquePng(flat(1, 1, [1, 2, 3, 255]))
+    const idat = opaque.indexOf("IDAT") - 4
+    const chunk = Buffer.concat([Buffer.from([0, 0, 0, 6]), Buffer.from("tRNS"), Buffer.alloc(10)])
+    const keyed = Buffer.concat([opaque.subarray(0, idat), chunk, opaque.subarray(idat)])
+    expect(readPngHeader(opaque).transparentColor).toBe(false)
+    expect(readPngHeader(keyed).transparentColor).toBe(true)
+    expect(() => decodePng(keyed)).toThrow("transparent colour")
+  })
+
   it("reads an image without colour", () => {
     const grey = encodeRgbaPng(flat(2, 1, [0, 0, 0, 0]))
     grey[25] = 0
@@ -82,10 +99,26 @@ describe("image sizes", () => {
     expect(pixelAt(resizeImage(halves, 1, 1), 0, 0)).toEqual([0, 0, 200, 128])
   })
 
-  it("centres an image on a canvas of its own background", () => {
-    const fitted = fitImage(flat(10, 20, [1, 2, 3, 255]), 40, 40)
+  it("fits an image whole, in the middle of its canvas", () => {
+    const red = [200, 0, 0, 255]
+    const blue = [0, 0, 200, 255]
+    const halves = {
+      width: 1,
+      height: 2,
+      rgba: new Uint8Array([...red, ...blue]),
+    }
+    const fitted = fitImage(halves, 40, 40, [255, 255, 255])
     expect([fitted.width, fitted.height]).toEqual([40, 40])
-    expect(pixelAt(fitted, 0, 0)).toEqual([1, 2, 3, 255])
+    expect(pixelAt(fitted, 9, 20)).toEqual([255, 255, 255, 255])
+    expect(pixelAt(fitted, 10, 0)).toEqual(red)
+    expect(pixelAt(fitted, 29, 19)).toEqual(red)
+    expect(pixelAt(fitted, 10, 20)).toEqual(blue)
+    expect(pixelAt(fitted, 29, 39)).toEqual(blue)
+    expect(pixelAt(fitted, 30, 20)).toEqual([255, 255, 255, 255])
+  })
+
+  it("pads with the image's own background by default", () => {
+    expect(pixelAt(padImage(flat(2, 2, [1, 2, 3, 255]), 4, 4), 0, 0)).toEqual([1, 2, 3, 255])
     const padded = padImage(flat(2, 2, [9, 9, 9, 255]), 4, 4, [0, 0, 0])
     expect(pixelAt(padded, 0, 0)).toEqual([0, 0, 0, 255])
     expect(pixelAt(padded, 1, 1)).toEqual([9, 9, 9, 255])

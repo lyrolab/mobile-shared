@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { CommandRunner } from "../cli/runner.js"
 
@@ -86,24 +86,28 @@ export function parseCaptureReport(text: string | undefined): CaptureReport | un
   }
 }
 
+function throwOnProblems({ status, problems }: CaptureReport): void {
+  if (status === "failed" || problems.length > 0)
+    throw new Error(problems.join("; ") || "the app could not open the scene")
+}
+
 async function waitUntilReady(
   device: CaptureDevice,
   scene: CaptureScene,
   locale: CaptureLocale,
   timings: CaptureTimings,
   { sleep = sleepFor, now = Date.now }: CaptureDependencies,
-): Promise<CaptureReport> {
+): Promise<void> {
   const deadline = now() + timings.readyTimeoutMs
   let last: CaptureReport | undefined
   while (now() < deadline) {
     last = await device.readReport()
     if (last?.scene === scene.name) {
-      if (last.status === "failed" || (last.status === "ready" && last.problems.length > 0))
-        throw new Error(last.problems.join("; ") || "the app could not open the scene")
+      throwOnProblems(last)
       if (last.status === "ready") {
         if (last.locale !== locale.name)
           throw new Error(`the app is in "${last.locale}", expected "${locale.name}"`)
-        return last
+        return
       }
     }
     await sleep(timings.intervalMs)
@@ -132,8 +136,9 @@ async function screenshotAtRest(
 }
 
 /**
- * Captures every scene in every locale into `<outputDirectory>/<locale>/<scene>.png`, with the report of
- * the app beside it as `<scene>.json`. Each scene is tried once; a scene that fails leaves no image, and the others are still captured.
+ * Captures every scene in every locale into `<outputDirectory>/<locale>/<scene>.png`, with the report
+ * of the app beside it as `<scene>.json`. Each scene is tried once; a scene that fails leaves no
+ * file, not even the one of an earlier capture, and the others are still captured.
  */
 export async function captureScenes(
   device: CaptureDevice,
@@ -148,21 +153,33 @@ export async function captureScenes(
   const log = deps.log ?? console.log
   const timings = { ...defaultCaptureTimings, ...options.timings }
   const failures: CaptureFailure[] = []
+  const pending = join(options.outputDirectory, ".pending.png")
   for (const locale of options.locales)
     for (const scene of options.scenes) {
-      const path = join(options.outputDirectory, locale.name, `${scene.name}.png`)
-      const pending = join(options.outputDirectory, ".pending.png")
-      await mkdir(dirname(path), { recursive: true })
+      const base = join(options.outputDirectory, locale.name, scene.name)
+      const files = { image: `${base}.png`, report: `${base}.json` }
+      const discard = () =>
+        Promise.all([files.image, files.report].map((file) => rm(file, { force: true })))
+      await mkdir(dirname(base), { recursive: true })
+      await discard()
       try {
         await device.open(scene, locale)
-        const report = await waitUntilReady(device, scene, locale, timings, deps)
-        await writeFile(path, await screenshotAtRest(device, pending, timings, deps))
-        await writeFile(path.replace(/png$/, "json"), `${JSON.stringify(report, null, 2)}\n`)
-        log(`captured ${path}`)
+        await waitUntilReady(device, scene, locale, timings, deps)
+        const image = await screenshotAtRest(device, pending, timings, deps)
+        // A problem can come up while the screen settles.
+        const report = await device.readReport()
+        if (report?.scene !== scene.name) throw new Error("the app left the scene")
+        throwOnProblems(report)
+        await writeFile(files.report, `${JSON.stringify(report, null, 2)}\n`)
+        await writeFile(files.image, image)
+        log(`captured ${files.image}`)
       } catch (error) {
+        await discard()
         const reason = error instanceof Error ? error.message : String(error)
         failures.push({ scene: scene.name, locale: locale.name, reason })
         log(`failed ${locale.name}/${scene.name}: ${reason}`)
+      } finally {
+        await rm(pending, { force: true })
       }
     }
   return failures

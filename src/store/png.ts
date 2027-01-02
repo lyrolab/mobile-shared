@@ -22,6 +22,8 @@ export interface PngHeader {
   /** 2 is RGB, 6 is RGB with an alpha channel. */
   colorType: number
   interlace: number
+  /** One colour of an image without an alpha channel is transparent (a `tRNS` chunk). */
+  transparentColor: boolean
 }
 
 const crcTable = Array.from({ length: 256 }, (_, n) => {
@@ -62,36 +64,48 @@ function predict(filter: number, a: number, b: number, c: number): number {
   }
 }
 
-/** Width, height, colour type and bit depth, from the IHDR chunk. */
+function* chunksOf(buffer: Buffer): Generator<{ type: string; data: Buffer }> {
+  for (let offset = 8; offset + 12 <= buffer.length;) {
+    const length = buffer.readUInt32BE(offset)
+    const type = buffer.toString("ascii", offset + 4, offset + 8)
+    yield { type, data: buffer.subarray(offset + 8, offset + 8 + length) }
+    if (type === "IEND") return
+    offset += 12 + length
+  }
+}
+
+/** Size, colour type, bit depth and transparency, without decoding the image. */
 export function readPngHeader(buffer: Buffer): PngHeader {
   if (!buffer.subarray(0, 8).equals(SIGNATURE)) throw new Error("not a PNG")
+  let transparentColor = false
+  for (const { type } of chunksOf(buffer)) {
+    if (type === "IDAT") break
+    if (type === "tRNS") transparentColor = true
+  }
   return {
     width: buffer.readUInt32BE(16),
     height: buffer.readUInt32BE(20),
     bitDepth: buffer[24]!,
     colorType: buffer[25]!,
     interlace: buffer[28]!,
+    transparentColor,
   }
 }
 
 export function decodePng(buffer: Buffer): PngImage {
-  const { width, height, bitDepth, colorType, interlace } = readPngHeader(buffer)
+  const { width, height, bitDepth, colorType, interlace, transparentColor } = readPngHeader(buffer)
   const channels = CHANNELS_OF_COLOR_TYPE[colorType]
-  if (bitDepth !== 8 || channels === undefined || interlace !== 0)
+  if (bitDepth !== 8 || channels === undefined || interlace !== 0 || transparentColor)
     throw new Error(
-      `unsupported PNG (bit depth ${bitDepth}, colour type ${colorType}, interlace ${interlace})`,
+      `unsupported PNG (bit depth ${bitDepth}, colour type ${colorType}, interlace ${interlace}${transparentColor ? ", transparent colour" : ""})`,
     )
 
-  const chunks: Buffer[] = []
-  for (let offset = 8; offset < buffer.length;) {
-    const length = buffer.readUInt32BE(offset)
-    const type = buffer.toString("ascii", offset + 4, offset + 8)
-    if (type === "IDAT") chunks.push(buffer.subarray(offset + 8, offset + 8 + length))
-    if (type === "IEND") break
-    offset += 12 + length
-  }
-
-  const raw = inflateSync(Buffer.concat(chunks))
+  const compressed = [...chunksOf(buffer)]
+    .filter(({ type }) => type === "IDAT")
+    .map(({ data }) => data)
+  const expected = (width * channels + 1) * height
+  const raw = inflateSync(Buffer.concat(compressed), { maxOutputLength: expected })
+  if (raw.length !== expected) throw new Error("the PNG is incomplete")
   const stride = width * channels
   const pixels = new Uint8Array(stride * height)
   for (let y = 0; y < height; y++) {

@@ -1,4 +1,4 @@
-import { readPngHeader } from "./png.js"
+import { readPngHeader, type PngHeader } from "./png.js"
 
 export type StoreDisplay =
   | "iphone-6.9"
@@ -103,7 +103,7 @@ export const storeDisplays: Readonly<Record<StoreDisplay, StoreDisplayRule>> = {
   },
   "play-foldable": {
     store: "google-play",
-    limits: { minSide: 960, maxSide: 3840, ratios: [1, 4 / 3, 16 / 10] },
+    limits: { minSide: 960, maxSide: 3840, ratios: [1, 4 / 3, 16 / 10, NINE_SIXTEEN] },
     requiredRatios: [1, 4 / 3, 10 / 16],
     minImages: 3,
     maxImages: 8,
@@ -114,15 +114,19 @@ export function isStoreDisplay(value: string): value is StoreDisplay {
   return Object.hasOwn(storeDisplays, value)
 }
 
+const isOpaque = ({ bitDepth, colorType, transparentColor }: PngHeader) =>
+  bitDepth === 8 && colorType === 2 && !transparentColor
+
 const sameRatio = (a: number, b: number) => Math.abs(a - b) < 0.005
 
 /** What the store would refuse in one image; empty when it is fine. */
 export function checkStoreImage(display: StoreDisplay, png: Buffer): string[] {
   const { sizes, limits, store } = storeDisplays[display]
-  const { width, height, bitDepth, colorType } = readPngHeader(png)
+  const header = readPngHeader(png)
+  const { width, height } = header
   const size = `${width}x${height}`
   const problems: string[] = []
-  if (bitDepth !== 8 || colorType !== 2) problems.push("must be 24-bit RGB without transparency")
+  if (!isOpaque(header)) problems.push("must be 24-bit RGB without transparency")
   if (store === "google-play" && png.length > PLAY_MAX_BYTES) problems.push("is over 8 MB")
   const short = Math.min(width, height)
   const long = Math.max(width, height)
@@ -170,9 +174,10 @@ export function checkPlayIcon(png: Buffer): string[] {
 
 /** What Google Play would refuse in the feature graphic. */
 export function checkPlayFeatureGraphic(png: Buffer): string[] {
-  const { width, height, bitDepth, colorType } = readPngHeader(png)
+  const header = readPngHeader(png)
+  const { width, height } = header
   const problems: string[] = []
   if (width !== 1024 || height !== 500) problems.push(`is ${width}x${height}, expected 1024x500`)
-  if (bitDepth !== 8 || colorType !== 2) problems.push("must be 24-bit RGB without transparency")
+  if (!isOpaque(header)) problems.push("must be 24-bit RGB without transparency")
   return problems
 }

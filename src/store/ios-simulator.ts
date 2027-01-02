@@ -1,6 +1,5 @@
 import { mkdir, readFile, rm } from "node:fs/promises"
 import { join } from "node:path"
-import { runOrThrow } from "../cli/runner.js"
 import {
   parseCaptureReport,
   type CaptureDependencies,
@@ -8,6 +7,7 @@ import {
   type CaptureLocale,
   type CaptureScene,
 } from "./capture.js"
+import { withSession } from "./session.js"
 
 export interface IosSimulatorOptions {
   /** A `.app` built for the simulator. */
@@ -16,8 +16,8 @@ export interface IosSimulatorOptions {
   /** The name of a simulator device type, such as `iPhone 17 Pro Max`. */
   model: string
   /**
-   * A device set of its own: the simulators of Xcode and of other tools stay out of reach, and
-   * theirs out of this one's.
+   * A device set of its own, for one capture at a time: the simulators of Xcode and of other tools
+   * stay out of reach. One that a killed capture left in the set is deleted by the next capture.
    */
   deviceSet: string
   /** The launch argument that holds the scene, read in the app with `Settings.get(name)`. */
@@ -51,21 +51,43 @@ const statusBar = (time: string) => [
   "100",
 ]
 
-/** Creates a simulator, installs the app, hands it to `use`, and always deletes the simulator. */
+const SIMULATOR_NAME = "store-capture"
+
+function leftovers(list: string): string[] {
+  const { devices } = JSON.parse(list) as {
+    devices: Record<string, { udid: string; name: string }[]>
+  }
+  return Object.values(devices)
+    .flat()
+    .filter(({ name }) => name === SIMULATOR_NAME)
+    .map(({ udid }) => udid)
+}
+
+/**
+ * Creates a simulator, installs the app, hands it to `use`, and deletes the simulator, also after
+ * an error, a SIGINT or a SIGTERM.
+ */
 export async function withIosSimulator<T>(
   options: IosSimulatorOptions,
   deps: CaptureDependencies,
   use: (device: CaptureDevice) => Promise<T>,
 ): Promise<T> {
-  const { runner } = deps
-  const simctl = (...args: string[]) =>
-    runOrThrow(runner, "xcrun", ["simctl", "--set", options.deviceSet, ...args], {
-      streamOutput: false,
-    })
   await mkdir(options.deviceSet, { recursive: true })
-  const { stdout } = await simctl("create", "store-capture", options.model)
-  const udid = stdout.trim()
-  try {
+  return withSession(deps.runner, async (session, onEnd) => {
+    const inSet = (args: string[]) => ["simctl", "--set", options.deviceSet, ...args]
+    const simctl = (...args: string[]) => session.run("xcrun", inSet(args))
+    const remove = async (udid: string) => {
+      // A simulator that is not running refuses to shut down, and can be deleted all the same.
+      await session.cleanUp("xcrun", inSet(["shutdown", udid])).catch(() => undefined)
+      await session.cleanUp("xcrun", inSet(["delete", udid]))
+    }
+
+    const existing = await simctl("list", "devices", "--json")
+    for (const udid of leftovers(existing.stdout)) await remove(udid)
+    const { stdout } = await simctl("create", SIMULATOR_NAME, options.model)
+    const udid = stdout.trim()
+    onEnd(() => remove(udid))
+
     await simctl("boot", udid)
     await simctl("bootstatus", udid, "-b")
     await simctl("status_bar", udid, "override", ...statusBar(options.statusBarTime ?? "9:41"))
@@ -74,7 +96,7 @@ export async function withIosSimulator<T>(
     const report = join(container.stdout.trim(), "Documents", options.reportFile)
     const displayArgs = options.display ? [`--display=${options.display}`] : []
 
-    return await use({
+    return use({
       async open(scene: CaptureScene, locale: CaptureLocale) {
         await rm(report, { force: true })
         await simctl("ui", udid, "appearance", scene.appearance ?? "light")
@@ -92,16 +114,12 @@ export async function withIosSimulator<T>(
         )
       },
       async readReport() {
+        session.throwIfCancelled()
         return parseCaptureReport(await readFile(report, "utf8").catch(() => undefined))
       },
       async screenshot(path) {
         await simctl("io", udid, "screenshot", "--type=png", ...displayArgs, path)
       },
     })
-  } finally {
-    const stop = (...args: string[]) =>
-      runner.run("xcrun", ["simctl", "--set", options.deviceSet, ...args], { streamOutput: false })
-    await stop("shutdown", udid)
-    await stop("delete", udid)
-  }
+  })
 }

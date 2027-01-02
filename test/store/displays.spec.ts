@@ -38,6 +38,7 @@ describe("checkStoreImage", () => {
     ["play-phone", 1080, 1920],
     ["play-tablet-10", 2560, 1440],
     ["play-foldable", 1600, 2560],
+    ["play-foldable", 1080, 1920],
   ] as const)("accepts %s at %ix%i", (display, width, height) => {
     expect(checkStoreImage(display, png(width, height))).toEqual([])
   })
@@ -47,7 +48,7 @@ describe("checkStoreImage", () => {
     ["iphone-6.9", 1320, 2796, "expected 1320x2868"],
     ["play-phone", 720, 1280, "sides must be 1080 to 3840 px"],
     ["play-phone", 1320, 2868, "accepted shapes"],
-    ["play-foldable", 1080, 1920, "accepted shapes"],
+    ["play-foldable", 1320, 2868, "accepted shapes"],
   ] as const)("refuses %s at %ix%i", (display, width, height, problem) => {
     expect(checkStoreImage(display, png(width, height)).join()).toContain(problem)
   })

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -115,6 +115,27 @@ describe("captureScenes", () => {
     expect(existsSync(join(directory, "en", "good.png"))).toBe(true)
   })
 
+  it("removes the capture of an earlier run when a scene fails", async () => {
+    await run(
+      fakeDevice((scene) => ready(scene)),
+      ["home"],
+    )
+    const device = fakeDevice((scene) => ready(scene, "en", ["No data"]))
+    expect(await run(device, ["home"])).toHaveLength(1)
+    expect(readdirSync(join(directory, "en"))).toEqual([])
+    expect(readdirSync(directory)).toEqual(["en"])
+  })
+
+  it("fails on a problem reported before or after the scene was ready", async () => {
+    const problem = (scene: string) => ready(scene, "en", ["No data"])
+    const before = fakeDevice((scene, _, look) =>
+      look === 0 ? { ...problem(scene), status: "opening" } : ready(scene),
+    )
+    const after = fakeDevice((scene, _, look) => (look === 0 ? ready(scene) : problem(scene)))
+    expect((await run(before, ["home"]))[0]?.reason).toBe("No data")
+    expect((await run(after, ["home"]))[0]?.reason).toBe("No data")
+  })
+
   it("gives up on a screen that never rests", async () => {
     const device = fakeDevice(
       (scene) => ready(scene),
@@ -169,31 +190,72 @@ describe("withIosSimulator", () => {
     sceneArgument: "scene",
     reportFile: "capture.json",
   })
+  const listed = (...names: string[]) =>
+    JSON.stringify({ devices: { ios: names.map((name, i) => ({ name, udid: `OLD-${i}` })) } })
   const answers = (line: string) =>
-    line.includes(" create ") ? "UDID-1\n" : line.includes("get_app_container") ? directory : ""
+    line.includes(" create ")
+      ? "UDID-1\n"
+      : line.includes("get_app_container")
+        ? directory
+        : line.includes(" list ")
+          ? listed()
+          : ""
+  const commandsOf = (lines: string[]) => lines.map((line) => line.split(" ").slice(4).join(" "))
 
   it("works in a device set of its own and deletes the simulator", async () => {
-    const { runner, lines } = recordingRunner(answers)
+    const { runner, lines, options: runs } = recordingRunner(answers)
     await withIosSimulator(options(), { runner }, (device) =>
       device.open({ name: "home", appearance: "dark" }, french),
     )
     expect(lines.every((line) => line.startsWith(`xcrun simctl --set ${directory}/devices `))).toBe(
       true,
     )
-    const commands = lines.map((line) => line.split(" ").slice(4).join(" "))
+    const commands = commandsOf(lines)
     expect(commands).toContain("ui UDID-1 appearance dark")
     expect(commands).toContain(
       "launch --terminate-running-process UDID-1 com.example.app -scene home -AppleLanguages (fr-FR) -AppleLocale fr_FR",
     )
     expect(commands.slice(-2)).toEqual(["shutdown UDID-1", "delete UDID-1"])
+    expect(runs.every((command) => (command?.isolatedTimeoutMs ?? 0) > 0)).toBe(true)
   })
 
-  it("deletes the simulator when something fails", async () => {
+  it("deletes the simulator when something fails, even if it cannot shut down", async () => {
     const { runner, lines } = recordingRunner((line) =>
-      line.includes(" install ") ? 1 : answers(line),
+      line.includes(" install ") || line.includes(" shutdown ") ? 1 : answers(line),
     )
-    await expect(withIosSimulator(options(), { runner }, vi.fn())).rejects.toThrow("exit code 1")
+    await expect(withIosSimulator(options(), { runner }, vi.fn())).rejects.toThrow("install")
     expect(lines.at(-1)).toContain("delete UDID-1")
+  })
+
+  it("says so when it leaves a simulator behind", async () => {
+    const { runner } = recordingRunner((line) => (line.includes(" delete ") ? 1 : answers(line)))
+    await expect(withIosSimulator(options(), { runner }, async () => "done")).rejects.toThrow(
+      "cleanup failed",
+    )
+  })
+
+  it("deletes what a killed capture left, and nothing else", async () => {
+    const { runner, lines } = recordingRunner((line) =>
+      line.includes(" list ") ? listed("store-capture", "Someone's iPhone") : answers(line),
+    )
+    await withIosSimulator(options(), { runner }, async () => undefined)
+    expect(commandsOf(lines).filter((line) => line.startsWith("delete"))).toEqual([
+      "delete OLD-0",
+      "delete UDID-1",
+    ])
+  })
+
+  it("deletes the simulator when the capture is cancelled", async () => {
+    const { runner, lines } = recordingRunner(answers)
+    const listeners = process.listenerCount("SIGTERM")
+    await expect(
+      withIosSimulator(options(), { runner }, async (device) => {
+        process.emit("SIGTERM", "SIGTERM")
+        await device.screenshot("/out.png")
+      }),
+    ).rejects.toThrow("cancelled by SIGTERM")
+    expect(commandsOf(lines).at(-1)).toBe("delete UDID-1")
+    expect(process.listenerCount("SIGTERM")).toBe(listeners)
   })
 
   it("captures the display it is given", async () => {
@@ -219,53 +281,73 @@ describe("withAndroidEmulator", () => {
     env: {},
   }
 
-  it("waits for the boot, opens a scene and stops the emulator", async () => {
+  const fakeEmulator = (stopsOn: NodeJS.Signals[] = ["SIGTERM"]) => {
+    let running = true
+    const stop = vi.fn((signal: NodeJS.Signals) => {
+      if (stopsOn.includes(signal)) running = false
+    })
+    return { stop, exited: () => !running }
+  }
+  const nobody = async () => false
+
+  it("waits for the boot, opens a scene and stops its own emulator and adb server", async () => {
     let looks = 0
-    const {
-      runner,
-      lines,
-      options: runs,
-    } = recordingRunner((line) =>
+    const { runner, lines } = recordingRunner((line) =>
       line.includes("boot_completed") ? (looks++ < 2 ? 1 : "1\n") : "",
     )
-    let running = true
-    const startEmulator = vi.fn(() => ({ stop: vi.fn(), exited: () => !running }))
+    const emulator = fakeEmulator()
+    await withAndroidEmulator(
+      options,
+      { ...virtualTime(), runner, startEmulator: () => emulator, portInUse: nobody },
+      async (device) => {
+        await device.setScreen({ width: 1440, height: 2560, density: 560 })
+        await device.open({ name: "today's" }, french)
+      },
+    )
+    expect(lines).toContain("adb -P 5099 -s emulator-5590 shell wm size 1440x2560")
+    expect(lines).toContain(
+      "adb -P 5099 -s emulator-5590 shell cmd locale set-app-locales com.example.app --locales fr-FR",
+    )
+    expect(lines.some((line) => line.includes(`'example:///open?scene=today'\\''s'`))).toBe(true)
+    expect(emulator.stop.mock.calls).toEqual([["SIGTERM"]])
+    expect(lines.at(-1)).toBe("adb -P 5099 kill-server")
+  })
+
+  it("touches neither an emulator nor an adb server of someone else", async () => {
+    const { runner, lines } = recordingRunner(() => "1")
+    const startEmulator = vi.fn()
+    await expect(
+      withAndroidEmulator(
+        options,
+        { ...virtualTime(), runner, startEmulator, portInUse: async () => true },
+        vi.fn(),
+      ),
+    ).rejects.toThrow("port 5590 is taken")
+    expect(startEmulator).not.toHaveBeenCalled()
+
     await withAndroidEmulator(
       options,
       {
         ...virtualTime(),
-        startEmulator,
-        runner: {
-          run: (command, args, runOptions) => {
-            if (args.includes("kill")) running = false
-            return runner.run(command, args, runOptions)
-          },
-        },
+        runner,
+        startEmulator: () => fakeEmulator(),
+        portInUse: async (port) => port === 5099,
       },
-      async (device) => {
-        await device.setScreen({ width: 1440, height: 2560, density: 560 })
-        await device.open({ name: "home" }, french)
-      },
+      async () => undefined,
     )
-    expect(lines).toContain("adb -s emulator-5590 shell wm size 1440x2560")
-    expect(lines).toContain(
-      "adb -s emulator-5590 shell cmd locale set-app-locales com.example.app --locales fr-FR",
-    )
-    expect(lines.some((line) => line.includes("'example:///open?scene=home'"))).toBe(true)
-    expect(lines.at(-1)).toBe("adb -s emulator-5590 emu kill")
-    expect(runs.every((command) => command?.env?.ANDROID_ADB_SERVER_PORT === "5099")).toBe(true)
+    expect(lines.some((line) => line.includes("kill"))).toBe(false)
   })
 
-  it("stops an emulator that never starts", async () => {
-    const stop = vi.fn()
+  it("stops an emulator that never starts, by force when it must", async () => {
+    const emulator = fakeEmulator(["SIGKILL"])
     const { runner } = recordingRunner((line) => (line.includes("boot_completed") ? 1 : ""))
     await expect(
       withAndroidEmulator(
         options,
-        { ...virtualTime(), runner, startEmulator: () => ({ stop, exited: () => false }) },
+        { ...virtualTime(), runner, startEmulator: () => emulator, portInUse: nobody },
         vi.fn(),
       ),
     ).rejects.toThrow("did not start in time")
-    expect(stop).toHaveBeenCalled()
+    expect(emulator.stop.mock.calls).toEqual([["SIGTERM"], ["SIGKILL"]])
   })
 })
