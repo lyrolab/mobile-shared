@@ -267,7 +267,6 @@ export async function withAndroidEmulator<T>(
           "--locales",
           locale.tag,
         )
-        for (const command of demoCommands) await shell(...DEMO, ...command)
         await adb("logcat", "-c")
         const url = options.sceneUrl.replaceAll("{scene}", encodeURIComponent(scene.name))
         await shell(
@@ -280,6 +279,8 @@ export async function withAndroidEmulator<T>(
           quoted(url),
           options.applicationId,
         )
+        // Last, as a new appearance draws the status bar again, without its demo.
+        for (const command of demoCommands) await shell(...DEMO, ...command)
       },
       async readReport() {
         const { stdout } = await adb("logcat", "-d", "-v", "raw")
