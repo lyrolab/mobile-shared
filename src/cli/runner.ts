@@ -46,7 +46,9 @@ function killGroup(leaderPid: number): void {
   try {
     process.kill(-leaderPid, "SIGKILL")
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
+    // macOS answers EPERM for a group whose processes have all ended.
+    const { code } = error as NodeJS.ErrnoException
+    if (code !== "ESRCH" && code !== "EPERM") throw error
   }
 }
 
@@ -103,6 +105,7 @@ export function createSpawnCommandRunner(): CommandRunner {
           if (child.pid === undefined) clearTimeout(timer)
           if (error.name === "AbortError" && child.pid !== undefined) {
             abortError = error
+            if (isolated) killGroup(child.pid)
             return
           }
           rejectPromise(error)

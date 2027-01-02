@@ -34,6 +34,7 @@ Optional peer dependencies (installed in mobile app workspaces):
 | `@lyrolab/mobile-shared/cli`      | Programmatic CLI functions (`runOtaPublish`, `runOtaRollback`, `runReleaseBuild`, `runReleaseSubmit`, `runRelease`, `defineMobileReleaseConfig`) |
 | `@lyrolab/mobile-shared/fastlane` | `getFastlaneHelpersPath`, `getFastlaneTemplatesDir`, `getFastlaneRootDir`                                                                        |
 | `@lyrolab/mobile-shared/lint`     | `lyrolabMobileOxlint`, `lyrolabMobileEslint`, `lyrolabMobilePlugin`                                                                              |
+| `@lyrolab/mobile-shared/store`    | Store screenshots: sizes and checks, capture on simulators and emulators, PNG and HTML rendering                                                 |
 
 ---
 
@@ -560,6 +561,74 @@ That `Slot` throws on an array in development only, so tests and builds in produ
 The rule follows import aliases and namespaces, and reads the child from the JSX children or an inline `children` prop. It sees an array where it is written, including in a condition or a fallback, and does not follow variables.
 
 ---
+
+## 6. Store Screenshots (`@lyrolab/mobile-shared/store`)
+
+Everything between an app that can show a screen from fixtures and the images both stores accept.
+
+| Part                                                                                   | What it gives                                                                                                     |
+| -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `storeDisplays`, `checkStoreImage`, `checkStoreSet`                                    | The sizes, shapes and counts of App Store and Google Play screenshot sets, and what a store would refuse in yours |
+| `checkPlayIcon`, `checkPlayFeatureGraphic`                                             | The same for the two Google Play graphics                                                                         |
+| `withIosSimulator`                                                                     | A simulator in a device set of its own, with a clean status bar and the app installed, deleted at the end         |
+| `withAndroidEmulator`                                                                  | The same with an emulator, which takes the shape of any phone, tablet or foldable                                 |
+| `captureScenes`                                                                        | Opens each scene in each language, waits for the app, and saves the screen once it is still                       |
+| `renderHtmlToPng`                                                                      | Draws a page with headless Chrome, to frame a capture with its caption                                            |
+| `decodePng`, `encodeOpaquePng`, `encodeRgbaPng`, `resizeImage`, `padImage`, `fitImage` | PNG files without an image package                                                                                |
+
+### The app's side
+
+The app is told which scene to open and reports when it is ready:
+
+```json
+{ "status": "ready", "scene": "inbox", "locale": "en", "problems": [] }
+```
+
+`status` is `opening`, `ready` or `failed`. Anything in `problems` (a request without a fixture, for example) fails the capture of that scene. Any other field is kept: the report is saved beside the image.
+
+On iOS, nothing outside the app can tell that a system prompt covers it. Ask for no permission in a capture, and report a problem when `AppState` leaves `active` once the scene is ready.
+
+- **iOS:** read the scene with `Settings.get(sceneArgument)` from `react-native`, and write the report to `reportFile` in the Documents folder.
+- **Android:** read the scene from the deep link, and log the report on one line after `reportPrefix`.
+
+### Capture
+
+```ts
+import { createSpawnCommandRunner } from "@lyrolab/mobile-shared/cli"
+import { captureScenes, withIosSimulator } from "@lyrolab/mobile-shared/store"
+
+const deps = { runner: createSpawnCommandRunner() }
+const failures = await withIosSimulator(
+  {
+    appPath: "build/App.app",
+    bundleId: "com.example.app.dev",
+    model: "iPhone 17 Pro Max",
+    deviceSet: `${process.env.HOME}/.cache/my-app-captures/devices`,
+    sceneArgument: "storeScene",
+    reportFile: "store-capture.json",
+  },
+  deps,
+  (device) =>
+    captureScenes(
+      device,
+      {
+        scenes: [{ name: "inbox" }, { name: "chat", appearance: "dark" }],
+        locales: [
+          { name: "en", tag: "en-US" },
+          { name: "fr", tag: "fr-FR" },
+        ],
+        outputDirectory: "captures/iphone-6.9",
+      },
+      deps,
+    ),
+)
+```
+
+Each scene is tried once. `captureScenes` returns the scenes that failed and why, and leaves no image for them, not even an earlier one. When the app reports nothing at all, every scene left fails too, without being tried.
+
+On a shared machine, a capture stays out of the way of everyone else: one capture at a time holds a device set or a port, an occupied port is refused, and everything it started is stopped and deleted at the end, also after an error, a SIGINT or a SIGTERM.
+
+A foldable iPhone starts folded, with its inner display off. For that display, pass `display` and `foldHelperSource`, the `apple/fold-helper/Fold.m` of the npm package `agent-device`.
 
 ## Local Development
 
