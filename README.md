@@ -624,7 +624,7 @@ const failures = await withIosSimulator(
 )
 ```
 
-Each scene is tried once. `captureScenes` returns the scenes that failed and why, and leaves no image for them.
+Each scene is tried once. `captureScenes` returns the scenes that failed and why, and leaves no image for them, not even an earlier one. When the app reports nothing at all, every scene left fails too, without being tried.
 
 On a shared machine, a capture stays out of the way of everyone else: one capture at a time holds a device set or a port, an occupied port is refused, and everything it started is stopped and deleted at the end, also after an error, a SIGINT or a SIGTERM.
 

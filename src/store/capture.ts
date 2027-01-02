@@ -112,7 +112,7 @@ async function waitUntilReady(
   const deadline = now() + timings.readyTimeoutMs
   let last: CaptureReport | undefined
   while (now() < deadline) {
-    last = await device.readReport()
+    last = (await device.readReport()) ?? last
     if (last?.scene === scene.name) {
       throwOnProblems(last)
       if (last.status === "ready") {
@@ -156,7 +156,7 @@ async function screenshotAtRest(
  * Captures every scene in every locale into `<outputDirectory>/<locale>/<scene>.png`, with the report
  * of the app beside it as `<scene>.json`. Each scene is tried once; a scene that fails leaves no
  * file, not even the one of an earlier capture, and the others are still captured, unless the app
- * reported nothing at all.
+ * reported nothing at all: the rest then fails too.
  */
 export async function captureScenes(
   device: CaptureDevice,
@@ -175,15 +175,25 @@ export async function captureScenes(
     // The file system of a Mac ignores case.
     if (new Set(named.map(({ name }) => name.toLowerCase())).size !== named.length)
       throw new Error("two scenes or two locales have the same name")
+  const filesOf = (scene: CaptureScene, locale: CaptureLocale) => {
+    const base = join(options.outputDirectory, locale.name, scene.name)
+    return { image: `${base}.png`, report: `${base}.json` }
+  }
+  const discard = ({ image, report }: ReturnType<typeof filesOf>) =>
+    Promise.all([image, report].map((file) => rm(file, { force: true })))
+  let isSilent = false
   for (const locale of options.locales)
     for (const scene of options.scenes) {
+      const files = filesOf(scene, locale)
+      if (isSilent) {
+        await discard(files)
+        const reason = "not tried, as the app reported nothing"
+        failures.push({ scene: scene.name, locale: locale.name, reason })
+        continue
+      }
       device.throwIfCancelled?.()
-      const base = join(options.outputDirectory, locale.name, scene.name)
-      const files = { image: `${base}.png`, report: `${base}.json` }
-      const discard = () =>
-        Promise.all([files.image, files.report].map((file) => rm(file, { force: true })))
-      await mkdir(dirname(base), { recursive: true })
-      await discard()
+      await mkdir(dirname(files.image), { recursive: true })
+      await discard(files)
       const pending = await mkdtemp(join(options.outputDirectory, ".pending-"))
       try {
         await device.open(scene, locale)
@@ -203,12 +213,12 @@ export async function captureScenes(
         await writeFile(files.image, image)
         log(`captured ${files.image}`)
       } catch (error) {
-        await discard()
+        await discard(files)
         if (error instanceof CaptureCancelledError) throw error
         const reason = error instanceof Error ? error.message : String(error)
         failures.push({ scene: scene.name, locale: locale.name, reason })
         log(`failed ${locale.name}/${scene.name}: ${reason}`)
-        if (error instanceof SilentAppError) return failures
+        isSilent = error instanceof SilentAppError
       } finally {
         await rm(pending, { recursive: true, force: true })
       }

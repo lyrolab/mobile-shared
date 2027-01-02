@@ -33,7 +33,11 @@ afterEach(() => rmSync(directory, { recursive: true, force: true }))
 /** A one pixel image whose colour stands for `text`. */
 const frame = (text: string) => {
   const [r = 0, g = 0, b = 0] = createHash("sha256").update(text).digest()
-  return encodeOpaquePng({ width: 1, height: 1, rgba: new Uint8Array([r, g, b, 255]) })
+  return encodeOpaquePng({
+    width: 1,
+    height: 1,
+    rgba: new Uint8Array([r, g, b, 255]),
+  })
 }
 
 function virtualTime() {
@@ -89,7 +93,11 @@ const run = (
 ) =>
   captureScenes(
     device,
-    { scenes: scenes.map((name) => ({ name })), locales, outputDirectory: directory },
+    {
+      scenes: scenes.map((name) => ({ name })),
+      locales,
+      outputDirectory: directory,
+    },
     { runner: { run: vi.fn() }, log, ...virtualTime() },
   )
 
@@ -104,7 +112,10 @@ describe("captureScenes", () => {
   })
 
   it("keeps what the app says about the screen beside the image", async () => {
-    const device = fakeDevice((scene) => ({ ...ready(scene), lift: { x: 0.5 } }))
+    const device = fakeDevice((scene) => ({
+      ...ready(scene),
+      lift: { x: 0.5 },
+    }))
     await run(device, ["home"])
     const report = JSON.parse(readFileSync(join(directory, "en", "home.json"), "utf8")) as object
     expect(report).toMatchObject({ scene: "home", lift: { x: 0.5 } })
@@ -137,10 +148,47 @@ describe("captureScenes", () => {
 
   it("stops after one scene when the app says nothing", async () => {
     const device = fakeDevice(() => undefined)
+    const reason = "not tried, as the app reported nothing"
     expect(await run(device, ["home", "chat"], [english, french])).toEqual([
-      { scene: "home", locale: "en", reason: "not ready after 60 s, the app reported nothing" },
+      {
+        scene: "home",
+        locale: "en",
+        reason: "not ready after 60 s, the app reported nothing",
+      },
+      { scene: "chat", locale: "en", reason },
+      { scene: "home", locale: "fr", reason },
+      { scene: "chat", locale: "fr", reason },
     ])
     expect(device.opened).toEqual(["en/home"])
+  })
+
+  it("leaves no image of an earlier run when the app says nothing", async () => {
+    const scenes = ["home", "chat"]
+    await run(
+      fakeDevice((scene, locale) => ready(scene, locale)),
+      scenes,
+      [english, french],
+    )
+    expect(readdirSync(join(directory, "fr"))).toHaveLength(4)
+    await run(
+      fakeDevice(() => undefined),
+      scenes,
+      [english, french],
+    )
+    expect(readdirSync(join(directory, "en"))).toEqual([])
+    expect(readdirSync(join(directory, "fr"))).toEqual([])
+  })
+
+  it("goes on with the other scenes when the last report could not be read", async () => {
+    const device = fakeDevice((scene, _, look) => {
+      if (scene === "good") return ready(scene)
+      return look === 0 ? { ...ready(scene), status: "opening" } : undefined
+    })
+    const failures = await run(device, ["slow", "good"])
+    expect(failures).toMatchObject([
+      { scene: "slow", reason: expect.stringContaining("last report") },
+    ])
+    expect(device.opened).toEqual(["en/slow", "en/good"])
   })
 
   it("removes the capture of an earlier run when a scene fails", async () => {
@@ -609,7 +657,10 @@ describe("withAndroidEmulator", () => {
     await expect(
       withAndroidEmulator(
         options,
-        { ...deps(other.runner, fakeEmulator()), portInUse: async (port) => port === 5590 },
+        {
+          ...deps(other.runner, fakeEmulator()),
+          portInUse: async (port) => port === 5590,
+        },
         vi.fn(),
       ),
     ).rejects.toThrow("port 5590 is taken")
@@ -619,7 +670,10 @@ describe("withAndroidEmulator", () => {
     await expect(
       withAndroidEmulator(
         options,
-        { ...deps(unrelated.runner, fakeEmulator()), portInUse: async (port) => port === 5099 },
+        {
+          ...deps(unrelated.runner, fakeEmulator()),
+          portInUse: async (port) => port === 5099,
+        },
         vi.fn(),
       ),
     ).rejects.toThrow("port 5099 is taken")
@@ -668,7 +722,10 @@ describe("withAndroidEmulator", () => {
       line.endsWith("dumpsys window") ? `  mCurrentFocus=Window{1a u0 ${focus}\n` : answers(line),
     )
     await withAndroidEmulator(
-      { ...options, env: { ANDROID_ADB_SERVER_ADDRESS: "elsewhere", ADBHOST: "elsewhere" } },
+      {
+        ...options,
+        env: { ANDROID_ADB_SERVER_ADDRESS: "elsewhere", ADBHOST: "elsewhere" },
+      },
       deps(runner, fakeEmulator()),
       async (device) => {
         expect(await device.isShowingApp()).toBe(true)
@@ -677,7 +734,11 @@ describe("withAndroidEmulator", () => {
       },
     )
     for (const command of runs) {
-      expect(command?.env).toMatchObject({ ADB_USB: "0", ADB_MDNS: "0", ADB_EMU: "0" })
+      expect(command?.env).toMatchObject({
+        ADB_USB: "0",
+        ADB_MDNS: "0",
+        ADB_EMU: "0",
+      })
       expect(command?.env).not.toHaveProperty("ANDROID_ADB_SERVER_ADDRESS")
       expect(command?.env).not.toHaveProperty("ADBHOST")
     }
