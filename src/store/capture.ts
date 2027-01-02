@@ -184,6 +184,7 @@ export async function captureScenes(
   let isSilent = false
   for (const locale of options.locales)
     for (const scene of options.scenes) {
+      device.throwIfCancelled?.()
       const files = filesOf(scene, locale)
       if (isSilent) {
         await discard(files)
@@ -191,7 +192,6 @@ export async function captureScenes(
         failures.push({ scene: scene.name, locale: locale.name, reason })
         continue
       }
-      device.throwIfCancelled?.()
       await mkdir(dirname(files.image), { recursive: true })
       await discard(files)
       const pending = await mkdtemp(join(options.outputDirectory, ".pending-"))
