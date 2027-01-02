@@ -11,12 +11,21 @@ export interface CommandOptions {
   timeoutMs?: number
 }
 
+export type RunToItsEnd = (
+  command: string,
+  args: string[],
+  options?: CommandOptions,
+) => Promise<RunCommandResult>
+
+/** Every command has a time limit. Nothing new starts once the capture is cancelled. */
 export interface CommandSession {
-  /** Runs a command to its end, within a time limit; rejects once the capture is cancelled. */
-  run(command: string, args: string[], options?: CommandOptions): Promise<RunCommandResult>
-  /** The same, for what must not stop halfway: cancelling does not stop it. */
-  runToTheEnd(command: string, args: string[], options?: CommandOptions): Promise<RunCommandResult>
+  /** Runs a command that cancelling the capture stops. */
+  run: RunToItsEnd
+  /** Runs a command that must not stop halfway: the cleanups wait for it. */
+  runWhole: RunToItsEnd
   throwIfCancelled(): void
+  /** Registers what puts things back; its own commands run even after a cancellation. */
+  onEnd(cleanup: (run: RunToItsEnd) => Promise<unknown>): void
 }
 
 /** The capture was stopped by a signal: nothing else is captured. */
@@ -33,7 +42,7 @@ const describe = (error: unknown) => (error instanceof Error ? error.message : S
  */
 export async function withSession<T>(
   runner: CommandRunner,
-  use: (session: CommandSession, onEnd: (cleanup: () => Promise<void>) => void) => Promise<T>,
+  use: (session: CommandSession) => Promise<T>,
 ): Promise<T> {
   const cancellation = new AbortController()
   const cancelled = new Promise<never>((_, reject) => {
@@ -62,30 +71,45 @@ export async function withSession<T>(
     if (result.exitCode !== 0) throw new CommandExecutionError(command, args, result)
     return result
   }
+  const runInCleanup: RunToItsEnd = (command, args, options = {}) =>
+    execute(command, args, options.env, options.timeoutMs ?? CLEANUP_TIMEOUT_MS)
+  const whole = new Set<Promise<unknown>>()
+  const cleanups: ((run: RunToItsEnd) => Promise<unknown>)[] = []
+  let ended = false
   const session: CommandSession = {
     throwIfCancelled,
     async run(command, args, { env, timeoutMs = COMMAND_TIMEOUT_MS } = {}) {
       throwIfCancelled()
       return execute(command, args, env, timeoutMs, cancellation.signal)
     },
-    runToTheEnd: (command, args, { env, timeoutMs = CLEANUP_TIMEOUT_MS } = {}) =>
-      execute(command, args, env, timeoutMs),
+    async runWhole(command, args, options) {
+      throwIfCancelled()
+      const running = runInCleanup(command, args, options)
+      whole.add(running)
+      return running.finally(() => whole.delete(running))
+    },
+    onEnd(cleanup) {
+      // What a cancelled capture was still taking is given back at once.
+      if (ended) cleanup(runInCleanup).catch(() => undefined)
+      else cleanups.push(cleanup)
+    },
   }
 
-  const cleanups: (() => Promise<void>)[] = []
   const failures: unknown[] = []
   let value: T | undefined
   try {
-    value = await Promise.race([use(session, (cleanup) => cleanups.push(cleanup)), cancelled])
+    value = await Promise.race([use(session), cancelled])
   } catch (error) {
     failures.push(error)
   }
+  await Promise.allSettled(whole)
   let failedCleanups = 0
   for (let cleanup = cleanups.pop(); cleanup; cleanup = cleanups.pop())
-    await cleanup().catch((error: unknown) => {
+    await cleanup(runInCleanup).catch((error: unknown) => {
       failures.push(error)
       failedCleanups++
     })
+  ended = true
   process.off("SIGINT", cancel)
   process.off("SIGTERM", cancel)
 
@@ -99,7 +123,7 @@ export async function withSession<T>(
   return value as T
 }
 
-const isRunning = (pid: number): boolean => {
+export const isRunning = (pid: number): boolean => {
   try {
     process.kill(pid, 0)
     return true
@@ -108,16 +132,22 @@ const isRunning = (pid: number): boolean => {
   }
 }
 
+export interface Lock {
+  release(): Promise<void>
+  /** The process that held it died, and may have left what the lock protects. */
+  isTakenOver: boolean
+}
+
 /**
- * Takes a lock file that one process at a time can hold, and returns what gives it back. The lock
- * of a process that died is taken over. It refuses at once when someone holds it.
+ * Takes a lock file that one process at a time can hold. The lock of a process that died is taken
+ * over. It refuses at once when someone holds it.
  */
-export async function takeLock(path: string): Promise<() => Promise<void>> {
+export async function takeLock(path: string): Promise<Lock> {
   await mkdir(dirname(path), { recursive: true })
   for (const isLastTry of [false, true]) {
     try {
       await writeFile(path, String(process.pid), { flag: "wx" })
-      return () => rm(path, { force: true })
+      return { release: () => rm(path, { force: true }), isTakenOver: isLastTry }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
     }

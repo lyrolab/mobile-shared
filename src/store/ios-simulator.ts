@@ -1,5 +1,5 @@
 import { mkdir, readFile, rm } from "node:fs/promises"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import {
   parseCaptureReport,
   type CaptureDependencies,
@@ -7,7 +7,7 @@ import {
   type CaptureLocale,
   type CaptureScene,
 } from "./capture.js"
-import { takeLock, withSession } from "./session.js"
+import { isRunning, takeLock, withSession, type RunToItsEnd } from "./session.js"
 
 export interface IosSimulatorOptions {
   /** A `.app` built for the simulator. */
@@ -99,31 +99,35 @@ export async function withIosSimulator<T>(
   use: (device: CaptureDevice) => Promise<T>,
 ): Promise<T> {
   const { sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } = deps
-  await mkdir(options.deviceSet, { recursive: true })
-  return withSession(deps.runner, async (session, onEnd) => {
-    onEnd(await takeLock(`${options.deviceSet}.lock`))
-    const inSet = (args: string[]) => ["simctl", "--set", options.deviceSet, ...args]
+  const deviceSet = resolve(options.deviceSet)
+  await mkdir(deviceSet, { recursive: true })
+  return withSession(deps.runner, async (session) => {
+    const lock = await takeLock(`${deviceSet}.lock`)
+    session.onEnd(lock.release)
+    const inSet = (args: string[]) => ["simctl", "--set", deviceSet, ...args]
     const simctl = (...args: string[]) => session.run("xcrun", inSet(args))
-    const toTheEnd = (...args: string[]) => session.runToTheEnd("xcrun", inSet(args))
-    const removeCaptures = async () => {
-      const { stdout } = await toTheEnd("list", "devices", "--json")
+    const removeCaptures = async (run: RunToItsEnd) => {
+      const { stdout } = await run("xcrun", inSet(["list", "devices", "--json"]))
       for (const udid of capturesIn(stdout)) {
         // A simulator that is not running refuses to shut down, and can be deleted all the same.
-        await toTheEnd("shutdown", udid).catch(() => undefined)
-        await toTheEnd("delete", udid)
+        await run("xcrun", inSet(["shutdown", udid])).catch(() => undefined)
+        await run("xcrun", inSet(["delete", udid]))
       }
     }
 
     // The lock makes every simulator of that name in the set a leftover.
-    await removeCaptures()
-    onEnd(removeCaptures)
-    const { stdout } = await toTheEnd("create", SIMULATOR_NAME, options.model)
+    await removeCaptures(session.runWhole)
+    session.onEnd(removeCaptures)
+    const { stdout } = await session.runWhole(
+      "xcrun",
+      inSet(["create", SIMULATOR_NAME, options.model]),
+    )
     const udid = stdout.trim()
 
     await simctl("boot", udid)
     await simctl("bootstatus", udid, "-b")
     if (options.foldHelperSource) {
-      const helper = `${options.deviceSet}.fold-helper`
+      const helper = `${deviceSet}.fold-helper`
       await session.run("xcrun", [
         "--sdk",
         "iphonesimulator",
@@ -152,11 +156,13 @@ export async function withIosSimulator<T>(
     const report = join(container.stdout.trim(), "Documents", options.reportFile)
     const displayArgs = options.display ? [`--display=${options.display}`] : []
 
+    let appProcess = 0
     return use({
+      throwIfCancelled: session.throwIfCancelled,
       async open(scene: CaptureScene, locale: CaptureLocale) {
         await rm(report, { force: true })
         await simctl("ui", udid, "appearance", scene.appearance ?? "light")
-        await simctl(
+        const launch = await simctl(
           "launch",
           "--terminate-running-process",
           udid,
@@ -168,11 +174,14 @@ export async function withIosSimulator<T>(
           "-AppleLocale",
           locale.tag.replace("-", "_"),
         )
+        appProcess = Number(launch.stdout.trim().split(": ").at(-1))
       },
       async readReport() {
         session.throwIfCancelled()
         return parseCaptureReport(await readFile(report, "utf8").catch(() => undefined))
       },
+      // The processes of a simulator are processes of the Mac.
+      isShowingApp: async () => appProcess > 0 && isRunning(appProcess),
       async screenshot(path) {
         await simctl("io", udid, "screenshot", "--type=png", ...displayArgs, path)
       },

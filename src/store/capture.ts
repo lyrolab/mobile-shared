@@ -57,6 +57,10 @@ export interface CaptureDevice {
   open(scene: CaptureScene, locale: CaptureLocale): Promise<void>
   /** The last report of the app since `open`. */
   readReport(): Promise<CaptureReport | undefined>
+  /** Whether the app still runs, and is what the screen shows: a report outlives its app. */
+  isShowingApp(): Promise<boolean>
+  /** Throws once the capture is cancelled. */
+  throwIfCancelled?(): void
   /** Writes a PNG of the screen at `path`. */
   screenshot(path: string): Promise<void>
 }
@@ -160,8 +164,11 @@ export async function captureScenes(
   const log = deps.log ?? console.log
   const timings = { ...defaultCaptureTimings, ...options.timings }
   const failures: CaptureFailure[] = []
+  const names = options.scenes.map(({ name }) => name)
+  if (new Set(names).size !== names.length) throw new Error("two scenes have the same name")
   for (const locale of options.locales)
     for (const scene of options.scenes) {
+      device.throwIfCancelled?.()
       const base = join(options.outputDirectory, locale.name, scene.name)
       const files = { image: `${base}.png`, report: `${base}.json` }
       const discard = () =>
@@ -182,6 +189,7 @@ export async function captureScenes(
           report.locale !== locale.name
         )
           throw new Error("the app left the scene while it was captured")
+        if (!(await device.isShowingApp())) throw new Error("the app closed while it was captured")
         await writeFile(files.report, `${JSON.stringify(report, null, 2)}\n`)
         await writeFile(files.image, image)
         log(`captured ${files.image}`)

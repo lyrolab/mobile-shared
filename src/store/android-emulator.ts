@@ -21,7 +21,10 @@ export interface AndroidScreen {
 export interface AndroidEmulatorOptions {
   apkPath: string
   applicationId: string
-  /** An existing Android virtual device. */
+  /**
+   * An existing Android virtual device, for captures only: its settings are changed, and it keeps
+   * them and the app.
+   */
   avd: string
   /**
    * The console port of the emulator, an even number of its own on a shared machine. From 5586 up,
@@ -120,21 +123,37 @@ export async function withAndroidEmulator<T>(
     ...(options.env ?? process.env),
     // The emulator registers with this server.
     ANDROID_ADB_SERVER_PORT: String(adbServerPort),
+    // The server looks for no other device: not on USB, not on the network, no other emulator.
+    ADB_USB: "0",
+    ADB_MDNS: "0",
+    ADB_MDNS_AUTO_CONNECT: "0",
+    ADB_LOCAL_TRANSPORT_MAX_PORT: "5554",
   }
-  // ADB_SERVER_SOCKET would win over the port.
-  const { ADB_SERVER_SOCKET: _, ...env } = merged
+  // Both would win over the port, and could name another machine.
+  const { ADB_SERVER_SOCKET: _, ANDROID_ADB_SERVER_ADDRESS: __, ...env } = merged
   const adbCommand = options.adb ?? "adb"
   const server = ["-P", String(adbServerPort)]
   const serial = `emulator-${port}`
 
-  return withSession(deps.runner, async (session, onEnd) => {
-    for (const taken of [adbServerPort, port]) {
-      onEnd(await takeLock(join(lockDirectory, `store-capture-port-${taken}.lock`)))
-      if (await portInUse(taken)) throw new Error(`port ${taken} is taken by another program`)
+  return withSession(deps.runner, async (session) => {
+    const lock = await takeLock(join(lockDirectory, `store-capture-port-${port}.lock`))
+    session.onEnd(lock.release)
+    if (lock.isTakenOver && (await portInUse(port))) {
+      // The capture that held the lock was killed: its emulator still runs, unless the name differs.
+      const console = ["-s", serial, "emu"]
+      const name = await session.run(adbCommand, [...server, ...console, "avd", "name"], { env })
+      if (name.stdout.split(/\r?\n/)[0] === options.avd)
+        await session.runWhole(adbCommand, [...server, ...console, "kill"], { env })
+      const deadline = now() + 15_000
+      while ((await portInUse(port)) && now() < deadline) await sleep(500)
     }
-    onEnd(async () => {
-      await session.runToTheEnd(adbCommand, [...server, "kill-server"], { env })
-    })
+    if (lock.isTakenOver && (await portInUse(adbServerPort)))
+      await session.runWhole(adbCommand, [...server, "kill-server"], { env })
+    for (const taken of [adbServerPort, port])
+      if (await portInUse(taken)) throw new Error(`port ${taken} is taken by another program`)
+
+    session.throwIfCancelled()
+    session.onEnd((run) => run(adbCommand, [...server, "kill-server"], { env }))
     await session.run(adbCommand, [...server, "start-server"], { env })
 
     const emulator = startEmulator(
@@ -155,6 +174,7 @@ export async function withAndroidEmulator<T>(
     )
     // Once this emulator is gone, its serial can be the one of another.
     const throwIfGone = () => {
+      session.throwIfCancelled()
       if (emulator.exited()) throw new Error("the emulator stopped")
     }
     const adbWithin = async (timeoutMs: number | undefined, ...args: string[]) => {
@@ -168,7 +188,7 @@ export async function withAndroidEmulator<T>(
     }
     const adb = (...args: string[]) => adbWithin(undefined, ...args)
     const shell = (...args: string[]) => adb("shell", ...args)
-    onEnd(async () => {
+    session.onEnd(async () => {
       for (const signal of ["SIGTERM", "SIGKILL"] as const) {
         if (emulator.exited()) return
         emulator.stop(signal)
@@ -180,13 +200,16 @@ export async function withAndroidEmulator<T>(
 
     const deadline = now() + (options.bootTimeoutMs ?? 300_000)
     for (;;) {
-      session.throwIfCancelled()
       throwIfGone()
-      if (now() > deadline) throw new Error("the emulator did not start in time")
+      const left = deadline - now()
+      if (left <= 0) throw new Error("the emulator did not start in time")
       // adb fails until the device answers.
-      const answer = await adbWithin(10_000, "shell", "getprop", "sys.boot_completed").catch(
-        () => undefined,
-      )
+      const answer = await adbWithin(
+        Math.min(left, 10_000),
+        "shell",
+        "getprop",
+        "sys.boot_completed",
+      ).catch(() => undefined)
       if (answer?.stdout.trim() === "1") break
       await sleep(2000)
     }
@@ -203,6 +226,7 @@ export async function withAndroidEmulator<T>(
     await adb("install", "-r", "-g", options.apkPath)
 
     return use({
+      throwIfCancelled: session.throwIfCancelled,
       async setScreen({ width, height, density }) {
         await shell("wm", "size", `${width}x${height}`)
         await shell("wm", "density", String(density))
@@ -236,6 +260,11 @@ export async function withAndroidEmulator<T>(
       async readReport() {
         const { stdout } = await adb("logcat", "-d", "-v", "raw")
         return lastReportInLog(stdout, options.reportPrefix)
+      },
+      async isShowingApp() {
+        const { stdout } = await shell("dumpsys", "window")
+        const focus = stdout.split("\n").find((line) => line.includes("mCurrentFocus"))
+        return focus?.includes(` ${options.applicationId}/`) ?? false
       },
       async screenshot(path) {
         const onDevice = "/data/local/tmp/store-capture.png"

@@ -1,4 +1,12 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createHash } from "node:crypto"
@@ -64,6 +72,7 @@ function fakeDevice(
       look = 0
       opened.push(`${locale}/${scene}`)
     },
+    isShowingApp: async () => true,
     readReport: async () => reports(scene, locale, look++),
     screenshot: async (path) => {
       const image = frames(shot++)
@@ -170,6 +179,23 @@ describe("captureScenes", () => {
     )
     expect(await run(device, ["home"])).toHaveLength(1)
     expect(readdirSync(join(directory, "en"))).toEqual([])
+  })
+
+  it("fails when the app closes after it was ready", async () => {
+    const device = fakeDevice((scene) => ready(scene))
+    device.isShowingApp = async () => false
+    const [failure] = await run(device, ["home"])
+    expect(failure?.reason).toContain("the app closed")
+    expect(readdirSync(join(directory, "en"))).toEqual([])
+  })
+
+  it("refuses two scenes that would write the same file", async () => {
+    await expect(
+      run(
+        fakeDevice((scene) => ready(scene)),
+        ["home", "home"],
+      ),
+    ).rejects.toThrow("same name")
   })
 
   it("keeps two captures into one directory apart", async () => {
@@ -360,6 +386,56 @@ describe("withIosSimulator", () => {
     expect(process.listenerCount("SIGTERM")).toBe(listeners)
   })
 
+  it("waits for a simulator that is being created before it deletes it", async () => {
+    const set = simulatorSet()
+    let create = () => {}
+    const { runner: answering } = recordingRunner(set.answer)
+    const runner: CommandRunner = {
+      run: async (command, args, runOptions) => {
+        if (args.includes("create")) {
+          process.emit("SIGTERM", "SIGTERM")
+          await new Promise<void>((resolve) => (create = resolve))
+        }
+        return answering.run(command, args, runOptions)
+      },
+    }
+    const capture = withIosSimulator(options(), { runner }, vi.fn())
+    const settled = vi.fn()
+    capture.catch(settled)
+    await vi.waitFor(() => expect(create.length).toBe(1))
+    expect(settled).not.toHaveBeenCalled()
+    expect(existsSync(`${options().deviceSet}.lock`)).toBe(true)
+    create()
+    await expect(capture).rejects.toThrow("cancelled by SIGTERM")
+    expect(set.devices).toEqual([])
+    expect(existsSync(`${options().deviceSet}.lock`)).toBe(false)
+  })
+
+  it("creates nothing once it is cancelled", async () => {
+    const set = simulatorSet()
+    const { runner, lines } = recordingRunner((line) => {
+      if (line.includes(" list ")) process.emit("SIGTERM", "SIGTERM")
+      return set.answer(line)
+    })
+    await expect(withIosSimulator(options(), { runner }, vi.fn())).rejects.toThrow("cancelled")
+    expect(lines.some((line) => line.includes(" create "))).toBe(false)
+  })
+
+  it("knows when the app closed", async () => {
+    const set = simulatorSet()
+    let pid = process.pid
+    const { runner } = recordingRunner((line) =>
+      line.includes(" launch ") ? `com.example.app: ${pid}\n` : set.answer(line),
+    )
+    await withIosSimulator(options(), { runner }, async (device) => {
+      await device.open({ name: "home" }, english)
+      expect(await device.isShowingApp()).toBe(true)
+      pid = 999_999_999
+      await device.open({ name: "home" }, english)
+      expect(await device.isShowingApp()).toBe(false)
+    })
+  })
+
   it("is no success when it is cancelled during the cleanup", async () => {
     const set = simulatorSet()
     const { runner } = recordingRunner((line) => {
@@ -478,6 +554,82 @@ describe("withAndroidEmulator", () => {
     })
     expect(second.lines).toEqual([])
     expect(readdirSync(directory)).toEqual([])
+  })
+
+  it("stops what a killed capture left on its ports, and only that", async () => {
+    const lock = join(directory, "store-capture-port-5590.lock")
+    writeFileSync(lock, "999999999")
+    const busy = new Set([5099, 5590])
+    const { runner } = recordingRunner((line) => {
+      if (line.endsWith("emu kill")) busy.delete(5590)
+      if (line.endsWith("kill-server")) busy.delete(5099)
+      return answers(line)
+    })
+    const portInUse = async (port: number) => busy.has(port)
+    await withAndroidEmulator(
+      options,
+      { ...deps(runner, fakeEmulator()), portInUse },
+      async () => undefined,
+    )
+
+    writeFileSync(lock, "999999999")
+    const other = recordingRunner((line) => (line.endsWith("avd name") ? "someone\r\nOK" : ""))
+    await expect(
+      withAndroidEmulator(
+        options,
+        { ...deps(other.runner, fakeEmulator()), portInUse: async (port) => port === 5590 },
+        vi.fn(),
+      ),
+    ).rejects.toThrow("port 5590 is taken")
+    expect(other.lines.some((line) => line.includes("kill"))).toBe(false)
+  })
+
+  it("leaves the other scenes alone when it is cancelled while it waits", async () => {
+    const { runner } = recordingRunner((line) => {
+      if (line.includes("logcat -d")) process.emit("SIGTERM", "SIGTERM")
+      return answers(line)
+    })
+    const kept = join(directory, "shots", "en", "chat.png")
+    mkdirSync(join(directory, "shots", "en"), { recursive: true })
+    writeFileSync(kept, "kept")
+    let capture: Promise<unknown> | undefined
+    const captureDeps = deps(runner, fakeEmulator())
+    await expect(
+      withAndroidEmulator(options, captureDeps, (device) => {
+        capture = captureScenes(
+          device,
+          {
+            scenes: [{ name: "home" }, { name: "chat" }],
+            locales: [english],
+            outputDirectory: join(directory, "shots"),
+          },
+          { ...captureDeps, log: () => {} },
+        )
+        return capture
+      }),
+    ).rejects.toThrow("cancelled by SIGTERM")
+    await expect(capture).rejects.toThrow(CaptureCancelledError)
+    expect(readFileSync(kept, "utf8")).toBe("kept")
+  })
+
+  it("checks that the app has the screen, and looks for no other device", async () => {
+    let focus = "com.example.app/com.example.app.MainActivity}"
+    const { runner, options: runs } = recordingRunner((line) =>
+      line.endsWith("dumpsys window") ? `  mCurrentFocus=Window{1a u0 ${focus}\n` : answers(line),
+    )
+    await withAndroidEmulator(
+      { ...options, env: { ANDROID_ADB_SERVER_ADDRESS: "elsewhere" } },
+      deps(runner, fakeEmulator()),
+      async (device) => {
+        expect(await device.isShowingApp()).toBe(true)
+        focus = "com.android.launcher/.Launcher}"
+        expect(await device.isShowingApp()).toBe(false)
+      },
+    )
+    for (const command of runs) {
+      expect(command?.env).toMatchObject({ ADB_USB: "0", ADB_MDNS: "0" })
+      expect(command?.env).not.toHaveProperty("ANDROID_ADB_SERVER_ADDRESS")
+    }
   })
 
   it("sends nothing to an emulator that took the place of its own", async () => {
