@@ -1,0 +1,169 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
+import type { CommandRunner } from "../cli/runner.js"
+
+export type Appearance = "light" | "dark"
+
+export interface CaptureScene {
+  /** What the app is told to open. */
+  name: string
+  /** The appearance of the system while this scene is captured; light by default. */
+  appearance?: Appearance
+}
+
+export interface CaptureLocale {
+  /** The folder of the captures, and the `locale` the app reports. */
+  name: string
+  /** A BCP 47 tag with its region, such as `fr-FR`. */
+  tag: string
+}
+
+/** What the app reports about the scene it opens, as one JSON object. */
+export interface CaptureReport {
+  status: "opening" | "ready" | "failed"
+  scene: string
+  locale: string
+  problems: string[]
+  /** Whatever else the app says about the screen, such as where a part of it is. */
+  [detail: string]: unknown
+}
+
+export interface CaptureDependencies {
+  runner: CommandRunner
+  log?: (message: string) => void
+  sleep?: (milliseconds: number) => Promise<void>
+  now?: () => number
+}
+
+export interface CaptureTimings {
+  /** How long a scene may take to be ready. */
+  readyTimeoutMs: number
+  /** How long a ready screen may take to stop moving. */
+  settleTimeoutMs: number
+  /** Time between two looks at the app or the screen. */
+  intervalMs: number
+}
+
+export const defaultCaptureTimings: CaptureTimings = {
+  readyTimeoutMs: 60_000,
+  settleTimeoutMs: 15_000,
+  intervalMs: 500,
+}
+
+/** A simulator or an emulator that is running, with the app installed. */
+export interface CaptureDevice {
+  open(scene: CaptureScene, locale: CaptureLocale): Promise<void>
+  /** The last report of the app since `open`. */
+  readReport(): Promise<CaptureReport | undefined>
+  /** Writes a PNG of the screen at `path`. */
+  screenshot(path: string): Promise<void>
+}
+
+export interface CaptureFailure {
+  scene: string
+  locale: string
+  reason: string
+}
+
+const sleepFor = (milliseconds: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, milliseconds))
+
+export function parseCaptureReport(text: string | undefined): CaptureReport | undefined {
+  if (!text) return undefined
+  try {
+    const value = JSON.parse(text) as Partial<CaptureReport> | null
+    if (typeof value?.status !== "string" || typeof value.scene !== "string") return undefined
+    return {
+      ...value,
+      status: value.status,
+      scene: value.scene,
+      locale: value.locale ?? "",
+      problems: value.problems ?? [],
+    }
+  } catch {
+    // Read while the app was writing it: the next look has the whole report.
+    return undefined
+  }
+}
+
+async function waitUntilReady(
+  device: CaptureDevice,
+  scene: CaptureScene,
+  locale: CaptureLocale,
+  timings: CaptureTimings,
+  { sleep = sleepFor, now = Date.now }: CaptureDependencies,
+): Promise<CaptureReport> {
+  const deadline = now() + timings.readyTimeoutMs
+  let last: CaptureReport | undefined
+  while (now() < deadline) {
+    last = await device.readReport()
+    if (last?.scene === scene.name) {
+      if (last.status === "failed" || (last.status === "ready" && last.problems.length > 0))
+        throw new Error(last.problems.join("; ") || "the app could not open the scene")
+      if (last.status === "ready") {
+        if (last.locale !== locale.name)
+          throw new Error(`the app is in "${last.locale}", expected "${locale.name}"`)
+        return last
+      }
+    }
+    await sleep(timings.intervalMs)
+  }
+  const state = last ? `last report: ${JSON.stringify(last)}` : "the app reported nothing"
+  throw new Error(`not ready after ${timings.readyTimeoutMs / 1000} s, ${state}`)
+}
+
+/** Takes screenshots until two in a row are the same image, and returns it. */
+async function screenshotAtRest(
+  device: CaptureDevice,
+  path: string,
+  timings: CaptureTimings,
+  { sleep = sleepFor, now = Date.now }: CaptureDependencies,
+): Promise<Buffer> {
+  const deadline = now() + timings.settleTimeoutMs
+  let previous: Buffer | undefined
+  do {
+    await device.screenshot(path)
+    const current = await readFile(path)
+    if (previous?.equals(current)) return current
+    previous = current
+    await sleep(timings.intervalMs)
+  } while (now() < deadline)
+  throw new Error(`the screen still moves after ${timings.settleTimeoutMs / 1000} s`)
+}
+
+/**
+ * Captures every scene in every locale into `<outputDirectory>/<locale>/<scene>.png`, with the report of
+ * the app beside it as `<scene>.json`. Each scene is tried once; a scene that fails leaves no image, and the others are still captured.
+ */
+export async function captureScenes(
+  device: CaptureDevice,
+  options: {
+    scenes: readonly CaptureScene[]
+    locales: readonly CaptureLocale[]
+    outputDirectory: string
+    timings?: Partial<CaptureTimings>
+  },
+  deps: CaptureDependencies,
+): Promise<CaptureFailure[]> {
+  const log = deps.log ?? console.log
+  const timings = { ...defaultCaptureTimings, ...options.timings }
+  const failures: CaptureFailure[] = []
+  for (const locale of options.locales)
+    for (const scene of options.scenes) {
+      const path = join(options.outputDirectory, locale.name, `${scene.name}.png`)
+      const pending = join(options.outputDirectory, ".pending.png")
+      await mkdir(dirname(path), { recursive: true })
+      try {
+        await device.open(scene, locale)
+        const report = await waitUntilReady(device, scene, locale, timings, deps)
+        await writeFile(path, await screenshotAtRest(device, pending, timings, deps))
+        await writeFile(path.replace(/png$/, "json"), `${JSON.stringify(report, null, 2)}\n`)
+        log(`captured ${path}`)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        failures.push({ scene: scene.name, locale: locale.name, reason })
+        log(`failed ${locale.name}/${scene.name}: ${reason}`)
+      }
+    }
+  return failures
+}
