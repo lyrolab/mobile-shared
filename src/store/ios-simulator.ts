@@ -188,7 +188,11 @@ export async function withIosSimulator<T>(
       throwIfCancelled: session.throwIfCancelled,
       async open(scene: CaptureScene, locale: CaptureLocale) {
         // An app that is still running could write its old report again. simctl fails when none is.
-        if (isRunning(appProcess)) await simctl("terminate", udid, options.bundleId)
+        if (isRunning(appProcess)) {
+          await simctl("terminate", udid, options.bundleId)
+          // A launch while iOS still goes back to its home screen can leave the launch image on top.
+          await sleep(2000)
+        }
         await rm(report, { force: true })
         await simctl("ui", udid, "appearance", scene.appearance ?? "light")
         const launch = await simctl(
