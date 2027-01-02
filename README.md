@@ -274,7 +274,7 @@ mobile-shared dev-device --platform android --device "Pixel 9" --os 36
 # A client built elsewhere (.app, .tar.gz or .apk; path or URL)
 mobile-shared dev-device --artifact ./build/client.tar.gz
 
-# Give the devices of this checkout back
+# Free the devices a killed run left behind
 mobile-shared dev-device --release
 ```
 
@@ -291,7 +291,7 @@ What a run does:
 4. **Requests one lease and waits for it.** The request is made once. The command sets no deadline on it and never retries it; the lease service answers with a device or an error.
 5. **Opens the tunnels and the app**, then stays in the foreground.
 
-Any failure stops the run: Metro and the tunnels end, the device is released, and the error is printed with exit code 1. Ctrl-C after the app is open keeps the device for `agent-device --session <session>` and for the next run, until `--release` or the end of the lease.
+The device is leased for the duration of the run. While it lasts, drive the app with `agent-device --session <session>`. Every end of the run (Ctrl-C, `SIGTERM`, a closed terminal, Metro exiting, a failure) stops Metro and the tunnels and releases the device; a failure also prints its error and exits with code 1. `--release` frees a device whose run was killed.
 
 #### Consumer Config (`dev-device.config.json`)
 
@@ -538,7 +538,12 @@ export default [lyrolabMobileEslint]
 
 ### `lyrolab-mobile/no-as-child-style-array`
 
-Reports an array `style` on the direct child of `<Link asChild>` from `expo-router`. The `Slot` behind `asChild` throws on it in development only, so tests and builds in production mode do not see it.
+Reports an array `style` on the single child of the `expo-router` components that clone it through their `Slot`:
+
+- `<Link asChild>` and `<Link.Trigger>` from `expo-router`
+- `<TabList asChild>` from `expo-router/ui`
+
+That `Slot` throws on an array in development only, so tests and builds in production mode do not see it.
 
 ```tsx
 // Reported
@@ -552,7 +557,7 @@ Reports an array `style` on the direct child of `<Link asChild>` from `expo-rout
 </Link>
 ```
 
-The rule reads the array where it is written, including in a condition or a fallback. It does not follow variables.
+The rule follows import aliases and namespaces, and reads the child from the JSX children or an inline `children` prop. It sees an array where it is written, including in a condition or a fallback, and does not follow variables.
 
 ---
 

@@ -159,11 +159,12 @@ function setup() {
       },
     )
   }
-  const opened = () =>
-    vi.waitFor(() => expect(world.logs.join("\n")).toContain("Release the device with"))
+  const opened = () => vi.waitFor(() => expect(world.logs.join("\n")).toContain("Session: "))
   const count = (prefix: string) => world.commands.filter((line) => line.startsWith(prefix)).length
   return { world, run, opened, count }
 }
+
+type World = ReturnType<typeof setup>["world"]
 
 let env: ReturnType<typeof setup>
 beforeEach(() => {
@@ -171,7 +172,7 @@ beforeEach(() => {
 })
 
 describe("a session", () => {
-  it("leases once, tunnels Metro, opens the app and keeps the device when interrupted", async () => {
+  it("leases once, tunnels Metro, and opens the app", async () => {
     const { world, run, opened, count } = env
     const session = run({ device: "Pixel 9", os: "36" })
     await opened()
@@ -192,7 +193,36 @@ describe("a session", () => {
     world.signals.emit("SIGINT")
     await session
     expect(world.processes.every(({ process }) => process.killed)).toBe(true)
+  })
+
+  it.each([
+    ["Ctrl-C", (world: World) => world.signals.emit("SIGINT")],
+    ["SIGTERM", (world: World) => world.signals.emit("SIGTERM")],
+    ["a closed terminal", (world: World) => world.signals.emit("SIGHUP")],
+    ["a clean Metro exit", (world: World) => world.processes[0]?.process.end(0)],
+  ])("releases the device after %s", async (_name, end) => {
+    const { world, run, opened, count } = env
+    const session = run()
+    await opened()
     expect(count("agent-device disconnect")).toBe(0)
+    end(world)
+    await session
+    expect(count("agent-device close")).toBe(1)
+    expect(count("agent-device disconnect")).toBe(1)
+  })
+
+  it("finishes the release when a second signal arrives", async () => {
+    const { world, run, opened, count } = env
+    world.handlers["agent-device close"] = () => {
+      expect(world.signals.emit("SIGINT")).toBe(true)
+      return undefined
+    }
+    const session = run()
+    await opened()
+    world.signals.emit("SIGINT")
+    await session
+    expect(count("agent-device disconnect")).toBe(1)
+    expect(world.signals.listenerCount("SIGINT")).toBe(0)
   })
 
   it("runs on iOS by default", async () => {

@@ -4,11 +4,22 @@ export interface LintNode {
   [key: string]: unknown
 }
 
+interface LintScope {
+  set: Map<string, { defs: { type: string; node: LintNode; parent?: LintNode | null }[] }>
+  upper: LintScope | null
+}
+
 export interface LintRuleContext {
+  sourceCode: { getScope(node: LintNode): LintScope }
   report(descriptor: { node: LintNode; messageId: string }): void
 }
 
-const ROUTER_MODULE = "expo-router"
+/** Components of expo-router whose child goes through its Slot, and when it does. */
+const SLOT_COMPONENTS = new Map<string, "always" | "asChild">([
+  ["expo-router:Link", "asChild"],
+  ["expo-router:Link.Trigger", "always"],
+  ["expo-router/ui:TabList", "asChild"],
+])
 
 const TRANSPARENT_WRAPPERS = new Set([
   "JSXExpressionContainer",
@@ -45,50 +56,63 @@ function isEnabled(attribute: LintNode | undefined): boolean {
   return !value || possibleValues(value).some((candidate) => candidate.value !== false)
 }
 
+function isRendered(child: LintNode): boolean {
+  if (child.type === "JSXText") return !/^\s*\n\s*$/.test(child.value as string)
+  return (
+    child.type !== "JSXExpressionContainer" ||
+    (child.expression as LintNode).type !== "JSXEmptyExpression"
+  )
+}
+
+/** The elements the Slot can receive. It only takes a single child. */
+function possibleChildren(element: LintNode): LintNode[] {
+  const nested = (element.children as LintNode[]).filter(isRendered)
+  const prop = findAttribute(element, "children")?.value as LintNode | null | undefined
+  // Nested children win over the `children` prop.
+  const [child, ...others] = nested.length > 0 || !prop ? nested : [prop]
+  return child && others.length === 0 ? possibleValues(child) : []
+}
+
+/** `<Router.Link.Trigger>` as `["Router", "Link", "Trigger"]`. */
+function readNamePath(name: LintNode): string[] {
+  if (name.type === "JSXMemberExpression") {
+    return [...readNamePath(name.object as LintNode), ...readNamePath(name.property as LintNode)]
+  }
+  return name.type === "JSXIdentifier" ? [name.name as string] : []
+}
+
+/** What a JSX name refers to, as `module:Export.Member`, when its binding is an import. */
+function resolveImport(element: LintNode, context: LintRuleContext): string | undefined {
+  const [root, ...members] = readNamePath((element.openingElement as LintNode).name as LintNode)
+  if (root === undefined) return undefined
+  let scope: LintScope | null = context.sourceCode.getScope(element)
+  while (scope && !scope.set.has(root)) scope = scope.upper
+  const definition = scope?.set.get(root)?.defs[0]
+  if (definition?.type !== "ImportBinding" || !definition.parent) return undefined
+  const { type, imported } = definition.node as LintNode & { imported?: LintNode }
+  const path = type === "ImportNamespaceSpecifier" ? members : [imported?.name, ...members]
+  return `${String((definition.parent.source as LintNode).value)}:${path.join(".")}`
+}
+
 export const noAsChildStyleArray = {
   meta: {
     type: "problem",
     docs: {
-      description:
-        "Disallow an array `style` on the direct child of `<Link asChild>` from expo-router.",
+      description: "Disallow an array `style` on an element that the Slot of expo-router clones.",
     },
     messages: {
       styleArray:
-        "The child of <Link asChild> cannot take an array style: the Slot of expo-router throws on it in development. Use StyleSheet.flatten([...]).",
+        "This element goes through the Slot of expo-router, which throws on an array style in development. Use StyleSheet.flatten([...]).",
     },
     schema: [],
   },
   create(context: LintRuleContext) {
-    const linkNames = new Set<string>()
-    const namespaceNames = new Set<string>()
-
-    function isRouterLink(name: LintNode): boolean {
-      if (name.type === "JSXIdentifier") return linkNames.has(name.name as string)
-      if (name.type !== "JSXMemberExpression") return false
-      const object = name.object as LintNode
-      const property = name.property as LintNode
-      return (
-        object.type === "JSXIdentifier" &&
-        namespaceNames.has(object.name as string) &&
-        property.name === "Link"
-      )
-    }
-
     return {
-      ImportDeclaration(node: LintNode) {
-        if ((node.source as LintNode).value !== ROUTER_MODULE) return
-        for (const specifier of node.specifiers as LintNode[]) {
-          const local = (specifier.local as LintNode).name as string
-          if (specifier.type === "ImportNamespaceSpecifier") namespaceNames.add(local)
-          const imported = specifier.imported as LintNode | undefined
-          if (imported?.name === "Link") linkNames.add(local)
-        }
-      },
       JSXElement(node: LintNode) {
-        const { name } = node.openingElement as { name: LintNode }
-        if (!isRouterLink(name) || !isEnabled(findAttribute(node, "asChild"))) return
+        const usage = SLOT_COMPONENTS.get(resolveImport(node, context) ?? "")
+        if (!usage || (usage === "asChild" && !isEnabled(findAttribute(node, "asChild")))) return
 
-        for (const child of (node.children as LintNode[]).flatMap(possibleValues)) {
+        for (const child of possibleChildren(node)) {
           if (child.type !== "JSXElement") continue
           const value = findAttribute(child, "style")?.value as LintNode | null | undefined
           if (!value) continue

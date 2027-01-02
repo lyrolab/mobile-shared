@@ -50,7 +50,7 @@ export interface DevDeviceDeps {
   spawnProcess?: SpawnProcess
   fetchUrl?: typeof fetch
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
-  /** Emits SIGINT and SIGTERM. Default: `process`. */
+  /** Emits the signals that end a run. Default: `process`. */
   signals?: EventEmitter
 }
 
@@ -66,6 +66,8 @@ interface Context {
   fetchUrl: typeof fetch
   sleep: (ms: number, signal?: AbortSignal) => Promise<void>
 }
+
+const END_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"]
 
 /** The session ended because someone stopped it, not because something failed. */
 class SessionStopped extends Error {}
@@ -161,10 +163,7 @@ export async function runDevDevice(
 
   const interrupt = () => stop.abort(new SessionStopped("Interrupted"))
   const signals = deps.signals ?? process
-  for (const name of ["SIGINT", "SIGTERM"]) {
-    signals.once(name, interrupt)
-    cleanups.push(() => signals.off(name, interrupt))
-  }
+  for (const name of END_SIGNALS) signals.on(name, interrupt)
   const stopped = new Promise<never>((_done, fail) => {
     signal.addEventListener("abort", () => fail(signal.reason as Error), { once: true })
   })
@@ -293,7 +292,7 @@ export async function runDevDevice(
         `Metro: http://localhost:${metroPort}`,
         `Backend: ${backend ? `http://localhost:${backend.apiPort}` : "default of the app"}`,
         `Session: ${session} (lease ${leaseId})`,
-        "Release the device with: mobile-shared dev-device --release",
+        "Stop with Ctrl-C: the device is released",
       ].join("\n"),
     )
   }
@@ -309,7 +308,7 @@ export async function runDevDevice(
     // The release must come after the lease request is gone, and `starting` can still add cleanups.
     await starting.catch(() => {})
     for (const cleanup of cleanups) cleanup()
-    if (leaseRequested && !(ready && stoppedByUser)) {
+    if (leaseRequested) {
       const problems = await releaseSession(runner, session, { cwd, env })
       log(
         problems.length === 0
@@ -318,5 +317,8 @@ export async function runDevDevice(
       )
     }
     if (!stoppedByUser) throw error
+  } finally {
+    // Last, so that a second signal cannot end the process before the release.
+    for (const name of END_SIGNALS) signals.off(name, interrupt)
   }
 }

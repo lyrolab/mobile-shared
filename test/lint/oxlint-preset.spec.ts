@@ -25,6 +25,11 @@ export default { extends: [lyrolabMobileOxlint] }`,
   const screen = (style: string) => `import { Link } from "expo-router"
 export const Row = () => <Link href="/" asChild><Pressable style={${style}} /></Link>\n`
   writeFileSync(join(app, "array.tsx"), screen("[a, b]"))
+  writeFileSync(
+    join(app, "shadowed.tsx"),
+    `import { Link } from "expo-router"
+export const Row = ({ Link }) => <Link asChild><Pressable style={[a]} /></Link>\n`,
+  )
   writeFileSync(join(app, "flat.tsx"), screen("StyleSheet.flatten([a, b])"))
 }, 60_000)
 

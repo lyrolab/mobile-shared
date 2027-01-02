@@ -46,6 +46,68 @@ describe("no-as-child-style-array", () => {
     expect(lint(body)).toEqual([])
   })
 
+  const ui = `import { TabList, TabTrigger, Tabs } from "expo-router/ui"`
+
+  it.each([
+    ["Link.Trigger", `<Link.Trigger><A style={[a]} /></Link.Trigger>`, undefined],
+    [
+      "an aliased Link.Trigger",
+      `<L.Trigger><A style={[a]} /></L.Trigger>`,
+      `import { Link as L } from "expo-router"`,
+    ],
+    [
+      "a namespaced Link.Trigger",
+      `<R.Link.Trigger><A style={[a]} /></R.Link.Trigger>`,
+      `import * as R from "expo-router"`,
+    ],
+    ["TabList asChild", `<TabList asChild><A style={[a]} /></TabList>`, ui],
+    [
+      "an aliased TabList asChild",
+      `<List asChild><A style={[a]} /></List>`,
+      `import { TabList as List } from "expo-router/ui"`,
+    ],
+  ])("reports %s", (_name, body, imports) => {
+    expect(lint(body, imports)).toEqual(["styleArray"])
+  })
+
+  it.each([
+    ["TabList without asChild", `<TabList><A style={[a]} /></TabList>`],
+    ["TabTrigger asChild", `<TabTrigger name="a" asChild><A style={[a]} /></TabTrigger>`],
+    // Its Slot receives the navigator content, never the element written here.
+    ["Tabs asChild", `<Tabs asChild><A style={[a]} /></Tabs>`],
+  ])("accepts %s", (_name, body) => {
+    expect(lint(body, ui)).toEqual([])
+  })
+
+  it("accepts several children of Link.Trigger, which skip its Slot", () => {
+    expect(lint(`<Link.Trigger><A style={[a]} /><B /></Link.Trigger>`)).toEqual([])
+  })
+
+  it.each([
+    ["a parameter", `({ Link }) => <Link asChild><A style={[a]} /></Link>`],
+    [
+      "a local component",
+      `() => { const Link = Other; return <Link asChild><A style={[a]} /></Link> }`,
+    ],
+    ["a namespace member", `({ Link }) => <Link.Trigger><A style={[a]} /></Link.Trigger>`],
+  ])("ignores a Link shadowed by %s", (_name, body) => {
+    expect(lint(body)).toEqual([])
+  })
+
+  it("follows the import inside a nested scope", () => {
+    expect(lint(`() => { const x = 1; return <Link asChild><A style={[a]} /></Link> }`)).toEqual([
+      "styleArray",
+    ])
+  })
+
+  it("reads an inline children prop, unless nested children replace it", () => {
+    expect(lint(`<Link asChild children={<A style={[a]} />} />`)).toEqual(["styleArray"])
+    expect(lint(`<Link asChild children={on ? <A style={[a]} /> : <B />}>\n</Link>`)).toEqual([
+      "styleArray",
+    ])
+    expect(lint(`<Link asChild children={<A style={[a]} />}><B /></Link>`)).toEqual([])
+  })
+
   it("ignores a Link from another module", () => {
     expect(lint(`<Link asChild><A style={[a]} /></Link>`, `import { Link } from "./link"`)).toEqual(
       [],
