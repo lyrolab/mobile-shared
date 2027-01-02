@@ -1,6 +1,6 @@
 # @lyrolab/mobile-shared
 
-Product-agnostic CLI, Expo SDK config helpers, `expo-updates` runtime helpers, Fastlane lane templates, and reusable GitHub Actions workflows for self-hosted mobile delivery.
+Product-agnostic CLI, Expo SDK config helpers, `expo-updates` runtime helpers, a lint preset, a development device command, Fastlane lane templates, and reusable GitHub Actions workflows for self-hosted mobile delivery.
 
 ## Architecture
 
@@ -33,6 +33,7 @@ Optional peer dependencies (installed in mobile app workspaces):
 | `@lyrolab/mobile-shared/runtime`  | `createForegroundUpdateController` for non-blocking foreground-boundary reloads                                                                  |
 | `@lyrolab/mobile-shared/cli`      | Programmatic CLI functions (`runOtaPublish`, `runOtaRollback`, `runReleaseBuild`, `runReleaseSubmit`, `runRelease`, `defineMobileReleaseConfig`) |
 | `@lyrolab/mobile-shared/fastlane` | `getFastlaneHelpersPath`, `getFastlaneTemplatesDir`, `getFastlaneRootDir`                                                                        |
+| `@lyrolab/mobile-shared/lint`     | `lyrolabMobileOxlint`, `lyrolabMobileEslint`, `lyrolabMobilePlugin`                                                                              |
 
 ---
 
@@ -259,6 +260,81 @@ require helper_path
 MobileShared.register_lanes!(self)
 ```
 
+### `mobile-shared dev-device`
+
+Installs the development client of the app on **one** leased device, starts Metro, tunnels it to the device and opens the app. Devices come from a [Simlock](https://incubator.callstack.com/simlock/) service and are driven with `agent-device`; both CLIs must be on the `PATH`.
+
+```bash
+# iOS simulator (the default platform)
+mobile-shared dev-device
+
+# Android emulator, on a given model
+mobile-shared dev-device --platform android --device "Pixel 9" --os 36
+
+# A client built elsewhere (.app, .tar.gz or .apk; path or URL)
+mobile-shared dev-device --artifact ./build/client.tar.gz
+
+# Free the devices a killed run left behind
+mobile-shared dev-device --release
+```
+
+| Variable        | Purpose                                                             |
+| --------------- | ------------------------------------------------------------------- |
+| `SIMLOCK_URL`   | Address of the lease service                                        |
+| `SIMLOCK_TOKEN` | Its agent token (`AGENT_DEVICE_DAEMON_AUTH_TOKEN` is also accepted) |
+
+What a run does:
+
+1. **Checks the lease service.** It refuses, before any build, when the service is not running or is saturated: every device in use, requests already waiting, RAM budget exceeded, or new devices paused under memory pressure. The check runs again right before the lease request. A checkout that already holds its device passes.
+2. **Gets the client.** The Expo fingerprint names it (`ios-<hash>.tar.gz` or `android-<hash>.apk`): it comes from the local cache, else from `artifactsUrl`, else from the configured build workflow.
+3. **Starts Metro** on a free port.
+4. **Requests one lease and waits for it.** The request is made once. The command sets no deadline on it and never retries it; the lease service answers with a device or an error.
+5. **Opens the tunnels and the app**, then stays in the foreground.
+
+The device is leased for the duration of the run. While it lasts, drive the app with `agent-device --session <session>`. Every end of the run (Ctrl-C, `SIGTERM`, a closed terminal, Metro exiting, a failure) stops Metro and the tunnels and releases the device; a failure also prints its error and exits with code 1. A second Ctrl-C does not interrupt the release, whose two steps are limited to 100 seconds each. When the release fails, the command exits with code 1 and prints the `--release` command to run. `--release` also frees a device whose run was killed.
+
+#### Consumer Config (`dev-device.config.json`)
+
+The file lives in the app directory. Only `slug` and `appId` are required.
+
+```json
+{
+  "slug": "example-app",
+  "appId": { "ios": "com.example.app.dev", "android": "com.example.app.dev" },
+  "env": { "APP_VARIANT": "development" },
+  "artifactsUrl": "dev-clients",
+  "build": {
+    "workflow": "dev-client.yaml",
+    "sourcePaths": ["apps/mobile", "pnpm-lock.yaml"],
+    "defaultBranch": "main",
+    "pushCommand": ["git", "push"]
+  },
+  "backend": {
+    "runtimeFile": ".dev/runtime.json",
+    "portPath": "services.api.port",
+    "originPath": "services.web.origin",
+    "env": { "EXPO_PUBLIC_API_URL": "http://localhost:{apiPort}" },
+    "sharedPorts": [4100]
+  }
+}
+```
+
+| Field                 | Purpose                                                                                                                                                                                                                                                                      |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `slug`                | `slug` of the Expo config. Names the sessions, the cache and the `exp+<slug>` scheme of the client                                                                                                                                                                           |
+| `appId`               | Identifier of the development client: one string, or one per platform                                                                                                                                                                                                        |
+| `env`                 | Environment of `expo-updates fingerprint:generate` and `expo start`                                                                                                                                                                                                          |
+| `artifactsUrl`        | Where clients are served: a URL, or a path on the lease service (default `dev-clients`)                                                                                                                                                                                      |
+| `build`               | GitHub Actions workflow that builds and serves a missing client. It takes the inputs `platform` and `fingerprint`. The command pushes the current branch for it, and refuses the default branch and uncommitted `sourcePaths`. Without `build`, a missing client is an error |
+| `build.pushCommand`   | Command that receives `origin HEAD:<branch>`                                                                                                                                                                                                                                 |
+| `backend`             | Local backend of the checkout. It is used while `runtimeFile` exists; otherwise the app keeps its default backend                                                                                                                                                            |
+| `backend.portPath`    | Dot path of the backend port in `runtimeFile`                                                                                                                                                                                                                                |
+| `backend.originPath`  | Dot path of the public origin. When present, requests reach the backend with its `Host`                                                                                                                                                                                      |
+| `backend.env`         | Extra environment for Metro. `{apiPort}` is the port the device calls                                                                                                                                                                                                        |
+| `backend.sharedPorts` | Fixed ports of services several checkouts share. iOS simulators on one host share its network, so a port another lease already tunnels is used as is and taken over when it frees up                                                                                         |
+
+`runtimeFile`, `sourcePaths` and `pushCommand` are relative to the repository root.
+
 ---
 
 ## 4. Reusable GitHub Actions Workflows
@@ -436,6 +512,52 @@ jobs:
 | ------------------- | -------- | --------------------------------------------------------------------- |
 | `xprem-token`       | Yes      | xprem control-plane CLI token (passed to `eoas@3.2.8` as `EOO_TOKEN`) |
 | `sentry-auth-token` | No       | Sentry auth token (required when `sentry-enabled: true`)              |
+
+---
+
+## 5. Lint Preset (`@lyrolab/mobile-shared/lint`)
+
+One plugin, `lyrolab-mobile`, that loads in Oxlint and ESLint.
+
+```ts
+// oxlint.config.mts
+import { lyrolabMobileOxlint } from "@lyrolab/mobile-shared/lint"
+import { defineConfig } from "oxlint"
+
+export default defineConfig({ extends: [lyrolabMobileOxlint] })
+```
+
+```js
+// eslint.config.mjs
+import { lyrolabMobileEslint } from "@lyrolab/mobile-shared/lint"
+
+export default [lyrolabMobileEslint]
+```
+
+`lyrolabMobilePlugin` is the `jsPlugins` entry alone, for a config that picks its own rules.
+
+### `lyrolab-mobile/no-as-child-style-array`
+
+Reports an array `style` on the single child of the `expo-router` components that clone it through their `Slot`:
+
+- `<Link asChild>` and `<Link.Trigger>` from `expo-router`
+- `<TabList asChild>` from `expo-router/ui`
+
+That `Slot` throws on an array in development only, so tests and builds in production mode do not see it.
+
+```tsx
+// Reported
+<Link href="/" asChild>
+  <Pressable style={[styles.row, styles.active]} />
+</Link>
+
+// Accepted
+<Link href="/" asChild>
+  <Pressable style={StyleSheet.flatten([styles.row, styles.active])} />
+</Link>
+```
+
+The rule follows import aliases and namespaces, and reads the child from the JSX children or an inline `children` prop. It sees an array where it is written, including in a condition or a fallback, and does not follow variables.
 
 ---
 
