@@ -42,6 +42,8 @@ export interface CaptureTimings {
   readyTimeoutMs: number
   /** How long a ready screen may take to stop moving. */
   settleTimeoutMs: number
+  /** How long the screen must show the same image to count as at rest. */
+  restMs: number
   /** Time between two looks at the app or the screen. */
   intervalMs: number
 }
@@ -49,6 +51,7 @@ export interface CaptureTimings {
 export const defaultCaptureTimings: CaptureTimings = {
   readyTimeoutMs: 60_000,
   settleTimeoutMs: 15_000,
+  restMs: 1_000,
   intervalMs: 500,
 }
 
@@ -128,7 +131,7 @@ async function waitUntilReady(
   throw new Error(`${waited}, last report: ${JSON.stringify(last)}`)
 }
 
-/** Takes screenshots until two in a row are the same image, and returns it. */
+/** Takes screenshots until they have been the same image for `restMs`, and returns it. */
 async function screenshotAtRest(
   device: CaptureDevice,
   directory: string,
@@ -137,16 +140,19 @@ async function screenshotAtRest(
 ): Promise<Buffer> {
   const deadline = now() + timings.settleTimeoutMs
   let previous: Buffer | undefined
+  let since = now()
   for (let shot = 0; shot === 0 || now() < deadline; shot++) {
     const path = join(directory, `${shot}.png`)
     await device.screenshot(path)
     const current = await readFile(path)
     await rm(path, { force: true })
-    if (previous?.equals(current)) {
+    if (!previous?.equals(current)) {
+      previous = current
+      since = now()
+    } else if (now() - since >= timings.restMs) {
       decodePng(current)
       return current
     }
-    previous = current
     await sleep(timings.intervalMs)
   }
   throw new Error(`the screen still moves after ${timings.settleTimeoutMs / 1000} s`)

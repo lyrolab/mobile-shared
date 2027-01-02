@@ -111,6 +111,15 @@ describe("captureScenes", () => {
     expect(readFileSync(join(directory, "fr", "chat.png"))).toEqual(frame("still"))
   })
 
+  it("does not take an image that stays the same for a moment only", async () => {
+    const device = fakeDevice(
+      (scene) => ready(scene),
+      (shot) => frame(shot < 2 ? "launch" : "at rest"),
+    )
+    expect(await run(device, ["home"])).toEqual([])
+    expect(readFileSync(join(directory, "en", "home.png"))).toEqual(frame("at rest"))
+  })
+
   it("keeps what the app says about the screen beside the image", async () => {
     const device = fakeDevice((scene) => ({
       ...ready(scene),
@@ -389,6 +398,19 @@ describe("withIosSimulator", () => {
     )
     expect(commandsOf(lines).some((line) => line.includes("--time 9:41 "))).toBe(true)
     expect(log).toHaveBeenCalledWith(expect.stringContaining("refused the date"))
+  })
+
+  it("restarts an iPad with full screen apps before it installs the app", async () => {
+    const { runner, lines } = recordingRunner(simulatorSet().answer)
+    await withIosSimulator(
+      { ...options(), fullScreenApps: true },
+      { runner },
+      async () => undefined,
+    )
+    const verbs = commandsOf(lines).map((line) => line.split(" ")[0])
+    expect(verbs.slice(verbs.indexOf("boot"), verbs.indexOf("install") + 1)).toEqual(
+      "boot bootstatus spawn spawn shutdown boot bootstatus status_bar install".split(" "),
+    )
   })
 
   it("deletes the simulator when something fails, even if it cannot shut down", async () => {

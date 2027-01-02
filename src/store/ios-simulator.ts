@@ -30,6 +30,11 @@ export interface IosSimulatorOptions {
    * refuses dates: the time is then 9:41, and the log says so.
    */
   statusBarTime?: Date
+  /**
+   * Shows apps full screen on an iPad, without the resize handle of windowed apps. The setting only
+   * counts after a restart, which this does.
+   */
+  fullScreenApps?: boolean
   /** The display to capture on a device with several, as `simctl io enumerate` names it. */
   display?: string
   /**
@@ -130,6 +135,16 @@ export async function withIosSimulator<T>(
 
     await simctl("boot", udid)
     await simctl("bootstatus", udid, "-b")
+    if (options.fullScreenApps) {
+      for (const key of ["SBChamoisWindowingEnabled", "SBMedusaMultitaskingEnabled"])
+        await simctl(
+          ...["spawn", udid, "defaults", "write", "com.apple.springboard", key],
+          ...["-bool", "false"],
+        )
+      await simctl("shutdown", udid)
+      await simctl("boot", udid)
+      await simctl("bootstatus", udid, "-b")
+    }
     if (options.foldHelperSource) {
       const helper = `${deviceSet}.fold-helper`
       await session.run("xcrun", [
