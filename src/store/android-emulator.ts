@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process"
 import { connect } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import {
   parseCaptureReport,
   type CaptureDependencies,
@@ -7,7 +9,7 @@ import {
   type CaptureLocale,
   type CaptureScene,
 } from "./capture.js"
-import { withSession } from "./session.js"
+import { takeLock, withSession } from "./session.js"
 
 export interface AndroidScreen {
   width: number
@@ -21,7 +23,10 @@ export interface AndroidEmulatorOptions {
   applicationId: string
   /** An existing Android virtual device. */
   avd: string
-  /** The console port of the emulator, an even number of its own on a shared machine. */
+  /**
+   * The console port of the emulator, an even number of its own on a shared machine. From 5586 up,
+   * the adb servers of other tools do not look for it.
+   */
   port: number
   /** A deep link of the app, with `{scene}` where the name goes. */
   sceneUrl: string
@@ -30,8 +35,11 @@ export interface AndroidEmulatorOptions {
   /** `adb` and `emulator`, found on the PATH by default. */
   adb?: string
   emulator?: string
-  /** A port of its own for the adb server keeps the devices of other tools out of reach. */
-  adbServerPort?: number
+  /**
+   * A port of its own for an adb server of its own: the one of the user, on 5037, and the devices
+   * it holds stay out of reach.
+   */
+  adbServerPort: number
   env?: NodeJS.ProcessEnv
   bootTimeoutMs?: number
 }
@@ -50,7 +58,7 @@ export type StartEmulator = (
 const spawnEmulator: StartEmulator = (command, args, env) => {
   const child = spawn(command, args, { env, stdio: ["ignore", "ignore", "inherit"] })
   let gone = false
-  child.on("error", () => (gone = true))
+  child.on("error", () => (gone ||= child.pid === undefined))
   child.on("exit", () => (gone = true))
   return { stop: (signal) => void child.kill(signal), exited: () => gone }
 }
@@ -71,6 +79,7 @@ export function lastReportInLog(log: string, prefix: string) {
   return parseCaptureReport(line?.slice(line.indexOf(prefix) + prefix.length).trim())
 }
 
+/** Whether anything may be there: only a refused connection is a free port. */
 const isListening = (port: number): Promise<boolean> =>
   new Promise((resolve) => {
     const socket = connect({ port, host: "127.0.0.1" })
@@ -79,8 +88,8 @@ const isListening = (port: number): Promise<boolean> =>
       resolve(listening)
     }
     socket.once("connect", () => answer(true))
-    socket.once("error", () => answer(false))
-    socket.setTimeout(2000, () => answer(false))
+    socket.once("error", (error: NodeJS.ErrnoException) => answer(error.code !== "ECONNREFUSED"))
+    socket.setTimeout(2000, () => answer(true))
   })
 
 /** One word for the shell of the device. */
@@ -95,6 +104,7 @@ export async function withAndroidEmulator<T>(
   deps: CaptureDependencies & {
     startEmulator?: StartEmulator
     portInUse?: (port: number) => Promise<boolean>
+    lockDirectory?: string
   },
   use: (device: AndroidCaptureDevice) => Promise<T>,
 ): Promise<T> {
@@ -103,30 +113,29 @@ export async function withAndroidEmulator<T>(
     now = Date.now,
     startEmulator = spawnEmulator,
     portInUse = isListening,
+    lockDirectory = tmpdir(),
   } = deps
   const { adbServerPort, port } = options
   const merged: NodeJS.ProcessEnv = {
     ...(options.env ?? process.env),
     // The emulator registers with this server.
-    ...(adbServerPort ? { ANDROID_ADB_SERVER_PORT: String(adbServerPort) } : {}),
+    ANDROID_ADB_SERVER_PORT: String(adbServerPort),
   }
   // ADB_SERVER_SOCKET would win over the port.
   const { ADB_SERVER_SOCKET: _, ...env } = merged
   const adbCommand = options.adb ?? "adb"
-  const server = adbServerPort ? ["-P", String(adbServerPort)] : []
+  const server = ["-P", String(adbServerPort)]
   const serial = `emulator-${port}`
 
   return withSession(deps.runner, async (session, onEnd) => {
-    const adb = (...args: string[]) =>
-      session.run(adbCommand, [...server, "-s", serial, ...args], env)
-    const shell = (...args: string[]) => adb("shell", ...args)
-
-    // An emulator that already answers on this port is someone else's.
-    if (await portInUse(port)) throw new Error(`port ${port} is taken by another emulator`)
-    if (adbServerPort && !(await portInUse(adbServerPort)))
-      onEnd(async () => {
-        await session.cleanUp(adbCommand, [...server, "kill-server"], env)
-      })
+    for (const taken of [adbServerPort, port]) {
+      onEnd(await takeLock(join(lockDirectory, `store-capture-port-${taken}.lock`)))
+      if (await portInUse(taken)) throw new Error(`port ${taken} is taken by another program`)
+    }
+    onEnd(async () => {
+      await session.runToTheEnd(adbCommand, [...server, "kill-server"], { env })
+    })
+    await session.run(adbCommand, [...server, "start-server"], { env })
 
     const emulator = startEmulator(
       options.emulator ?? "emulator",
@@ -144,6 +153,21 @@ export async function withAndroidEmulator<T>(
       ],
       env,
     )
+    // Once this emulator is gone, its serial can be the one of another.
+    const throwIfGone = () => {
+      if (emulator.exited()) throw new Error("the emulator stopped")
+    }
+    const adbWithin = async (timeoutMs: number | undefined, ...args: string[]) => {
+      throwIfGone()
+      const result = await session.run(adbCommand, [...server, "-s", serial, ...args], {
+        env,
+        timeoutMs,
+      })
+      throwIfGone()
+      return result
+    }
+    const adb = (...args: string[]) => adbWithin(undefined, ...args)
+    const shell = (...args: string[]) => adb("shell", ...args)
     onEnd(async () => {
       for (const signal of ["SIGTERM", "SIGKILL"] as const) {
         if (emulator.exited()) return
@@ -157,13 +181,18 @@ export async function withAndroidEmulator<T>(
     const deadline = now() + (options.bootTimeoutMs ?? 300_000)
     for (;;) {
       session.throwIfCancelled()
-      if (emulator.exited()) throw new Error("the emulator stopped while starting")
+      throwIfGone()
       if (now() > deadline) throw new Error("the emulator did not start in time")
       // adb fails until the device answers.
-      const answer = await shell("getprop", "sys.boot_completed").catch(() => undefined)
+      const answer = await adbWithin(10_000, "shell", "getprop", "sys.boot_completed").catch(
+        () => undefined,
+      )
       if (answer?.stdout.trim() === "1") break
       await sleep(2000)
     }
+    const avd = await adb("emu", "avd", "name")
+    if (avd.stdout.split(/\r?\n/)[0] !== options.avd)
+      throw new Error(`${serial} is not the emulator of this capture`)
     for (const scale of [
       "window_animation_scale",
       "transition_animation_scale",

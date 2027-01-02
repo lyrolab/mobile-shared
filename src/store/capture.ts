@@ -1,6 +1,8 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import type { CommandRunner } from "../cli/runner.js"
+import { decodePng } from "./png.js"
+import { CaptureCancelledError } from "./session.js"
 
 export type Appearance = "light" | "dark"
 
@@ -119,19 +121,24 @@ async function waitUntilReady(
 /** Takes screenshots until two in a row are the same image, and returns it. */
 async function screenshotAtRest(
   device: CaptureDevice,
-  path: string,
+  directory: string,
   timings: CaptureTimings,
   { sleep = sleepFor, now = Date.now }: CaptureDependencies,
 ): Promise<Buffer> {
   const deadline = now() + timings.settleTimeoutMs
   let previous: Buffer | undefined
-  do {
+  for (let shot = 0; shot === 0 || now() < deadline; shot++) {
+    const path = join(directory, `${shot}.png`)
     await device.screenshot(path)
     const current = await readFile(path)
-    if (previous?.equals(current)) return current
+    await rm(path, { force: true })
+    if (previous?.equals(current)) {
+      decodePng(current)
+      return current
+    }
     previous = current
     await sleep(timings.intervalMs)
-  } while (now() < deadline)
+  }
   throw new Error(`the screen still moves after ${timings.settleTimeoutMs / 1000} s`)
 }
 
@@ -153,7 +160,6 @@ export async function captureScenes(
   const log = deps.log ?? console.log
   const timings = { ...defaultCaptureTimings, ...options.timings }
   const failures: CaptureFailure[] = []
-  const pending = join(options.outputDirectory, ".pending.png")
   for (const locale of options.locales)
     for (const scene of options.scenes) {
       const base = join(options.outputDirectory, locale.name, scene.name)
@@ -162,24 +168,31 @@ export async function captureScenes(
         Promise.all([files.image, files.report].map((file) => rm(file, { force: true })))
       await mkdir(dirname(base), { recursive: true })
       await discard()
+      const pending = await mkdtemp(join(options.outputDirectory, ".pending-"))
       try {
         await device.open(scene, locale)
         await waitUntilReady(device, scene, locale, timings, deps)
         const image = await screenshotAtRest(device, pending, timings, deps)
         // A problem can come up while the screen settles.
         const report = await device.readReport()
-        if (report?.scene !== scene.name) throw new Error("the app left the scene")
-        throwOnProblems(report)
+        if (report) throwOnProblems(report)
+        if (
+          report?.status !== "ready" ||
+          report.scene !== scene.name ||
+          report.locale !== locale.name
+        )
+          throw new Error("the app left the scene while it was captured")
         await writeFile(files.report, `${JSON.stringify(report, null, 2)}\n`)
         await writeFile(files.image, image)
         log(`captured ${files.image}`)
       } catch (error) {
         await discard()
+        if (error instanceof CaptureCancelledError) throw error
         const reason = error instanceof Error ? error.message : String(error)
         failures.push({ scene: scene.name, locale: locale.name, reason })
         log(`failed ${locale.name}/${scene.name}: ${reason}`)
       } finally {
-        await rm(pending, { force: true })
+        await rm(pending, { recursive: true, force: true })
       }
     }
   return failures

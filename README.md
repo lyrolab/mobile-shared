@@ -624,6 +624,10 @@ const failures = await withIosSimulator(
 
 Each scene is tried once. `captureScenes` returns the scenes that failed and why, and leaves no image for them.
 
+On a shared machine, a capture stays out of the way of everyone else: one capture at a time holds a device set or a port, an occupied port is refused, and everything it started is stopped and deleted at the end, also after an error, a SIGINT or a SIGTERM.
+
+A foldable iPhone starts folded, with its inner display off. For that display, pass `display` and `foldHelperSource`, the `apple/fold-helper/Fold.m` of the npm package `agent-device`.
+
 ## Local Development
 
 ```bash

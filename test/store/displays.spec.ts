@@ -16,13 +16,9 @@ const blank = (width: number, height: number): PngImage => ({
   rgba: new Uint8Array(width * height * 4),
 })
 
-/** A file whose header says `width` × `height`: the checks read nothing else. */
-function png(width: number, height: number, colorType = 2, bytes = 64): Buffer {
-  const file = Buffer.concat([encodeOpaquePng(blank(1, 1)), Buffer.alloc(bytes)])
-  file.writeUInt32BE(width, 16)
-  file.writeUInt32BE(height, 20)
-  file[25] = colorType
-  return file
+function png(width: number, height: number, colorType = 2, extraBytes = 0): Buffer {
+  const encode = colorType === 6 ? encodeRgbaPng : encodeOpaquePng
+  return Buffer.concat([encode(blank(width, height)), Buffer.alloc(extraBytes)])
 }
 
 const named = (...files: Buffer[]) => files.map((file, i) => ({ name: `${i + 1}.png`, png: file }))

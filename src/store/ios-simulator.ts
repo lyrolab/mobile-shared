@@ -7,7 +7,7 @@ import {
   type CaptureLocale,
   type CaptureScene,
 } from "./capture.js"
-import { withSession } from "./session.js"
+import { takeLock, withSession } from "./session.js"
 
 export interface IosSimulatorOptions {
   /** A `.app` built for the simulator. */
@@ -24,10 +24,23 @@ export interface IosSimulatorOptions {
   sceneArgument: string
   /** The file the app writes its report to, in its Documents folder. */
   reportFile: string
-  /** The date and time of the status bar, ISO 8601. An iPad shows the date too. */
-  statusBarTime?: string
+  /** The time of the status bar, 9:41 by default. An iPad shows the date of a `Date` too. */
+  statusBarTime?: Date
   /** The display to capture on a device with several, as `simctl io enumerate` names it. */
   display?: string
+  /**
+   * Unfolds a foldable device first, which lights its inner display: the path of `Fold.m`, which the
+   * npm package `agent-device` ships in `apple/fold-helper`. simctl cannot move the hinge itself.
+   */
+  foldHelperSource?: string
+}
+
+/** ISO 8601 in the time zone of this machine, which its simulators share. */
+function localIsoTime(date: Date): string {
+  const offset = -date.getTimezoneOffset()
+  const two = (value: number) => String(Math.trunc(Math.abs(value))).padStart(2, "0")
+  const local = new Date(date.getTime() + offset * 60_000).toISOString().slice(0, 19)
+  return `${local}${offset < 0 ? "-" : "+"}${two(offset / 60)}:${two(offset % 60)}`
 }
 
 const statusBar = (time: string) => [
@@ -53,7 +66,7 @@ const statusBar = (time: string) => [
 
 const SIMULATOR_NAME = "store-capture"
 
-function leftovers(list: string): string[] {
+function capturesIn(list: string): string[] {
   const { devices } = JSON.parse(list) as {
     devices: Record<string, { udid: string; name: string }[]>
   }
@@ -61,6 +74,19 @@ function leftovers(list: string): string[] {
     .flat()
     .filter(({ name }) => name === SIMULATOR_NAME)
     .map(({ udid }) => udid)
+}
+
+/** The angle in the last line of the fold helper, as JSON. */
+function hingeAngle(output: string): number | undefined {
+  try {
+    const reading = JSON.parse(output.trim().split("\n").at(-1) ?? "") as {
+      angleValid?: boolean
+      angleDegrees?: number
+    }
+    return reading.angleValid ? reading.angleDegrees : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -72,25 +98,55 @@ export async function withIosSimulator<T>(
   deps: CaptureDependencies,
   use: (device: CaptureDevice) => Promise<T>,
 ): Promise<T> {
+  const { sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) } = deps
   await mkdir(options.deviceSet, { recursive: true })
   return withSession(deps.runner, async (session, onEnd) => {
+    onEnd(await takeLock(`${options.deviceSet}.lock`))
     const inSet = (args: string[]) => ["simctl", "--set", options.deviceSet, ...args]
     const simctl = (...args: string[]) => session.run("xcrun", inSet(args))
-    const remove = async (udid: string) => {
-      // A simulator that is not running refuses to shut down, and can be deleted all the same.
-      await session.cleanUp("xcrun", inSet(["shutdown", udid])).catch(() => undefined)
-      await session.cleanUp("xcrun", inSet(["delete", udid]))
+    const toTheEnd = (...args: string[]) => session.runToTheEnd("xcrun", inSet(args))
+    const removeCaptures = async () => {
+      const { stdout } = await toTheEnd("list", "devices", "--json")
+      for (const udid of capturesIn(stdout)) {
+        // A simulator that is not running refuses to shut down, and can be deleted all the same.
+        await toTheEnd("shutdown", udid).catch(() => undefined)
+        await toTheEnd("delete", udid)
+      }
     }
 
-    const existing = await simctl("list", "devices", "--json")
-    for (const udid of leftovers(existing.stdout)) await remove(udid)
-    const { stdout } = await simctl("create", SIMULATOR_NAME, options.model)
+    // The lock makes every simulator of that name in the set a leftover.
+    await removeCaptures()
+    onEnd(removeCaptures)
+    const { stdout } = await toTheEnd("create", SIMULATOR_NAME, options.model)
     const udid = stdout.trim()
-    onEnd(() => remove(udid))
 
     await simctl("boot", udid)
     await simctl("bootstatus", udid, "-b")
-    await simctl("status_bar", udid, "override", ...statusBar(options.statusBarTime ?? "9:41"))
+    if (options.foldHelperSource) {
+      const helper = `${options.deviceSet}.fold-helper`
+      await session.run("xcrun", [
+        "--sdk",
+        "iphonesimulator",
+        "clang",
+        "-mios-simulator-version-min=15.0",
+        "-fobjc-arc",
+        "-framework",
+        "Foundation",
+        "-framework",
+        "IOKit",
+        options.foldHelperSource,
+        "-o",
+        helper,
+      ])
+      await simctl("spawn", udid, helper, "set", "open")
+      await sleep(3000)
+      const reading = await simctl("spawn", udid, helper, "hinge", "0")
+      const angle = hingeAngle(reading.stdout)
+      if (angle === undefined || angle < 179)
+        throw new Error(`the device did not unfold: its hinge is at ${angle ?? "no known"} degrees`)
+    }
+    const time = options.statusBarTime ? localIsoTime(options.statusBarTime) : "9:41"
+    await simctl("status_bar", udid, "override", ...statusBar(time))
     await simctl("install", udid, options.appPath)
     const container = await simctl("get_app_container", udid, options.bundleId, "data")
     const report = join(container.stdout.trim(), "Documents", options.reportFile)

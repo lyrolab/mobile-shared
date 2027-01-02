@@ -66,20 +66,23 @@ function predict(filter: number, a: number, b: number, c: number): number {
 
 function* chunksOf(buffer: Buffer): Generator<{ type: string; data: Buffer }> {
   for (let offset = 8; offset + 12 <= buffer.length;) {
-    const length = buffer.readUInt32BE(offset)
+    const end = offset + 8 + buffer.readUInt32BE(offset)
+    if (end + 4 > buffer.length) break
+    if (crc32(buffer.subarray(offset + 4, end)) !== buffer.readUInt32BE(end))
+      throw new Error("the PNG is damaged")
     const type = buffer.toString("ascii", offset + 4, offset + 8)
-    yield { type, data: buffer.subarray(offset + 8, offset + 8 + length) }
+    yield { type, data: buffer.subarray(offset + 8, end) }
     if (type === "IEND") return
-    offset += 12 + length
+    offset = end + 4
   }
+  throw new Error("the PNG is incomplete")
 }
 
-/** Size, colour type, bit depth and transparency, without decoding the image. */
+/** Size, colour type, bit depth and transparency of a whole PNG, without decoding its pixels. */
 export function readPngHeader(buffer: Buffer): PngHeader {
   if (!buffer.subarray(0, 8).equals(SIGNATURE)) throw new Error("not a PNG")
   let transparentColor = false
   for (const { type } of chunksOf(buffer)) {
-    if (type === "IDAT") break
     if (type === "tRNS") transparentColor = true
   }
   return {

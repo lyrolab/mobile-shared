@@ -17,7 +17,7 @@ const MAC_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome
 
 function answersVersion(binary: string): boolean {
   try {
-    execFileSync(binary, ["--version"], { stdio: "ignore" })
+    execFileSync(binary, ["--version"], { stdio: "ignore", timeout: 10_000, killSignal: "SIGKILL" })
     return true
   } catch {
     return false
@@ -91,7 +91,7 @@ export function renderHtmlToPng({
         `--screenshot=${shot}`,
         pathToFileURL(page).href,
       ],
-      { stdio: ["ignore", "ignore", "pipe"], timeout: 60_000 },
+      { stdio: ["ignore", "ignore", "pipe"], timeout: 60_000, killSignal: "SIGKILL" },
     )
     return readFileSync(shot)
   } finally {
