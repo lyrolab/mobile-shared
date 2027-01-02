@@ -120,6 +120,29 @@ describe("captureScenes", () => {
     expect(readFileSync(join(directory, "en", "home.png"))).toEqual(frame("at rest"))
   })
 
+  it("waits as long as it is told to before it believes the screen is at rest", async () => {
+    const launchFor = (shots: number) =>
+      fakeDevice(
+        (scene) => ready(scene),
+        (shot) => frame(shot < shots ? "launch" : "at rest"),
+      )
+    const captureAfter = async (restMs: number) => {
+      await captureScenes(
+        launchFor(5),
+        {
+          scenes: [{ name: "home" }],
+          locales: [english],
+          outputDirectory: directory,
+          timings: { restMs, intervalMs: 500 },
+        },
+        { runner: { run: vi.fn() }, log: () => {}, ...virtualTime() },
+      )
+      return readFileSync(join(directory, "en", "home.png"))
+    }
+    expect(await captureAfter(2000)).toEqual(frame("launch"))
+    expect(await captureAfter(2500)).toEqual(frame("at rest"))
+  })
+
   it("keeps what the app says about the screen beside the image", async () => {
     const device = fakeDevice((scene) => ({
       ...ready(scene),
@@ -407,7 +430,12 @@ describe("withIosSimulator", () => {
       { runner },
       async () => undefined,
     )
-    const verbs = commandsOf(lines).map((line) => line.split(" ")[0])
+    const commands = commandsOf(lines)
+    expect(commands.filter((line) => line.startsWith("spawn"))).toEqual([
+      "spawn UDID-1 defaults write com.apple.springboard SBChamoisWindowingEnabled -bool false",
+      "spawn UDID-1 defaults write com.apple.springboard SBMedusaMultitaskingEnabled -bool false",
+    ])
+    const verbs = commands.map((line) => line.split(" ")[0])
     expect(verbs.slice(verbs.indexOf("boot"), verbs.indexOf("install") + 1)).toEqual(
       "boot bootstatus spawn spawn shutdown boot bootstatus status_bar install".split(" "),
     )
@@ -519,7 +547,8 @@ describe("withIosSimulator", () => {
     const { runner, lines } = recordingRunner((line) =>
       line.includes(" launch ") ? `com.example.app: ${pid}\n` : set.answer(line),
     )
-    await withIosSimulator(options(), { runner }, async (device) => {
+    const sleep = async (ms: number) => void lines.push(`x x x x sleep ${ms}`)
+    await withIosSimulator(options(), { runner, sleep }, async (device) => {
       await device.open({ name: "home" }, english)
       expect(await device.isShowingApp()).toBe(true)
       pid = 999_999_999
@@ -527,8 +556,13 @@ describe("withIosSimulator", () => {
       expect(await device.isShowingApp()).toBe(false)
       await device.open({ name: "home" }, english)
     })
-    // Only the app that still ran has to be stopped.
-    expect(commandsOf(lines).filter((line) => line.startsWith("terminate"))).toHaveLength(1)
+    // Only the app that still ran has to be stopped, and iOS gets time to go home.
+    const verbs = commandsOf(lines).map((line) => line.split(" ")[0])
+    expect(verbs.filter((verb) => verb === "terminate")).toHaveLength(1)
+    expect(verbs.slice(verbs.indexOf("terminate"), verbs.indexOf("sleep") + 1)).toEqual([
+      "terminate",
+      "sleep",
+    ])
   })
 
   it("is no success when it is cancelled during the cleanup", async () => {
