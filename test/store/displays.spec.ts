@@ -9,6 +9,7 @@ import {
   isStoreDisplay,
   type PngImage,
 } from "../../src/store/index.js"
+import { sealed } from "./sealed.js"
 
 const blank = (width: number, height: number): PngImage => ({
   width,
@@ -16,9 +17,13 @@ const blank = (width: number, height: number): PngImage => ({
   rgba: new Uint8Array(width * height * 4),
 })
 
+/** A file that says it is `width` × `height`: the checks do not decode the pixels. */
 function png(width: number, height: number, colorType = 2, extraBytes = 0): Buffer {
-  const encode = colorType === 6 ? encodeRgbaPng : encodeOpaquePng
-  return Buffer.concat([encode(blank(width, height)), Buffer.alloc(extraBytes)])
+  const file = encodeOpaquePng(blank(1, 1))
+  file.writeUInt32BE(width, 16)
+  file.writeUInt32BE(height, 20)
+  file[25] = colorType
+  return Buffer.concat([sealed(file), Buffer.alloc(extraBytes)])
 }
 
 const named = (...files: Buffer[]) => files.map((file, i) => ({ name: `${i + 1}.png`, png: file }))
