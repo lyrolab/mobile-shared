@@ -5,11 +5,13 @@ import { parseArgs } from "node:util"
 
 import { getFastlaneHelpersPath } from "../fastlane/index.js"
 import {
+  parseConcretePlatform,
   parseEnvEntries,
   parsePositiveInt,
   parseRolloutPercentage,
   parseTargetPlatform,
 } from "./args.js"
+import { runDevDevice, type DevDeviceDeps } from "./dev-device/index.js"
 import { runOtaPublish, type OtaPublishDeps } from "./ota/publish.js"
 import { runOtaRollback, type OtaRollbackDeps } from "./ota/rollback.js"
 import { runReleaseBuild, type ReleaseBuildDeps } from "./release/build.js"
@@ -24,6 +26,19 @@ export {
   parseTargetPlatform,
 } from "./args.js"
 export type { ConcretePlatform, TargetPlatform } from "./args.js"
+export {
+  DEFAULT_DEV_DEVICE_CONFIG_FILE,
+  loadDevDeviceConfig,
+  runDevDevice,
+  validateDevDeviceConfig,
+} from "./dev-device/index.js"
+export type {
+  DevDeviceBackendConfig,
+  DevDeviceBuildConfig,
+  DevDeviceConfig,
+  DevDeviceDeps,
+  DevDeviceOptions,
+} from "./dev-device/index.js"
 export { assertCleanGitTree, getGitMetadata } from "./git.js"
 export type { GitMetadata } from "./git.js"
 export {
@@ -124,6 +139,7 @@ Usage:
   mobile-shared release build --channel <name> [options]
   mobile-shared release submit --channel <name> [options]
   mobile-shared release --channel <name> [options]
+  mobile-shared dev-device [options]
   mobile-shared fastlane path
 
 OTA publish options:
@@ -170,12 +186,26 @@ Release options (build / submit / combined):
   --dry-run                    Print commands without executing
   --cwd <dir>                  Working directory
 
+Dev device options:
+  --platform <ios|android>     Single platform to run (default: ios)
+  --device <model>             Device model (default: chosen by the lease service)
+  --os <version>               OS version / API level
+  --artifact <path|url>        Install a development client built elsewhere
+  --release                    Release the devices of this checkout and exit
+                               (both platforms unless --platform is given)
+  --config <path>              Path to dev-device.config.json
+  --cwd <dir>                  App directory
+
 Global options:
   -h, --help                   Show help
   -v, --version                Print CLI version
 `
 
-export type CliDeps = OtaPublishDeps & OtaRollbackDeps & ReleaseBuildDeps & ReleaseSubmitDeps
+export type CliDeps = OtaPublishDeps &
+  OtaRollbackDeps &
+  ReleaseBuildDeps &
+  ReleaseSubmitDeps &
+  DevDeviceDeps
 
 function parseIosUploader(value: string | undefined): IosUploader | undefined {
   if (value === undefined) {
@@ -204,6 +234,42 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
 
   if (group === "fastlane" && subcommand === "path") {
     log(getFastlaneHelpersPath())
+    return 0
+  }
+
+  if (group === "dev-device") {
+    const { values } = parseArgs({
+      args: argv.slice(1),
+      strict: true,
+      options: {
+        platform: { type: "string" },
+        device: { type: "string" },
+        os: { type: "string" },
+        artifact: { type: "string" },
+        release: { type: "boolean", default: false },
+        config: { type: "string" },
+        cwd: { type: "string" },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    })
+
+    if (values.help) {
+      log(CLI_HELP_TEXT)
+      return 0
+    }
+
+    await runDevDevice(
+      {
+        platform: parseConcretePlatform(values.platform),
+        device: values.device,
+        os: values.os,
+        artifact: values.artifact,
+        release: values.release,
+        configPath: values.config,
+        cwd: values.cwd,
+      },
+      deps,
+    )
     return 0
   }
 

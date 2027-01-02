@@ -64,3 +64,10 @@ export function parsePositiveInt(
   }
   return num
 }
+
+export function parseConcretePlatform(value: string | undefined): ConcretePlatform | undefined {
+  if (value === undefined || value === "ios" || value === "android") {
+    return value
+  }
+  throw new Error(`Invalid --platform "${value}". Expected one platform: "ios" or "android".`)
+}
