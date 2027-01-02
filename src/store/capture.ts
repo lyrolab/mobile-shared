@@ -164,8 +164,10 @@ export async function captureScenes(
   const log = deps.log ?? console.log
   const timings = { ...defaultCaptureTimings, ...options.timings }
   const failures: CaptureFailure[] = []
-  const names = options.scenes.map(({ name }) => name)
-  if (new Set(names).size !== names.length) throw new Error("two scenes have the same name")
+  for (const named of [options.scenes, options.locales])
+    // The file system of a Mac ignores case.
+    if (new Set(named.map(({ name }) => name.toLowerCase())).size !== named.length)
+      throw new Error("two scenes or two locales have the same name")
   for (const locale of options.locales)
     for (const scene of options.scenes) {
       device.throwIfCancelled?.()

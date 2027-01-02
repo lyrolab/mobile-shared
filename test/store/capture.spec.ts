@@ -193,7 +193,7 @@ describe("captureScenes", () => {
     await expect(
       run(
         fakeDevice((scene) => ready(scene)),
-        ["home", "home"],
+        ["home", "Home"],
       ),
     ).rejects.toThrow("same name")
   })
@@ -526,7 +526,7 @@ describe("withAndroidEmulator", () => {
     expect(lines.at(-1)).toBe("adb -P 5099 kill-server")
   })
 
-  it.each([5099, 5590])("runs nothing when port %i is taken", async (taken) => {
+  it.each([5099, 5590])("leaves the program on it alone when port %i is taken", async (taken) => {
     const { runner, lines } = recordingRunner(answers)
     const startEmulator = vi.fn()
     await expect(
@@ -541,7 +541,9 @@ describe("withAndroidEmulator", () => {
       ),
     ).rejects.toThrow(`port ${taken} is taken`)
     expect(startEmulator).not.toHaveBeenCalled()
-    expect(lines).toEqual([])
+    // The server port was free and held: at most its own server is there.
+    expect(lines.filter((line) => line !== "adb -P 5099 kill-server")).toEqual([])
+    expect(lines).toHaveLength(taken === 5099 ? 0 : 1)
   })
 
   it("runs nothing beside a capture that holds the same ports", async () => {
@@ -557,8 +559,11 @@ describe("withAndroidEmulator", () => {
   })
 
   it("stops what a killed capture left on its ports, and only that", async () => {
-    const lock = join(directory, "store-capture-port-5590.lock")
-    writeFileSync(lock, "999999999")
+    const leave = (...ports: number[]) =>
+      ports.forEach((port) =>
+        writeFileSync(join(directory, `store-capture-port-${port}.lock`), "999999999"),
+      )
+    leave(5099, 5590)
     const busy = new Set([5099, 5590])
     const { runner } = recordingRunner((line) => {
       if (line.endsWith("emu kill")) busy.delete(5590)
@@ -572,7 +577,9 @@ describe("withAndroidEmulator", () => {
       async () => undefined,
     )
 
-    writeFileSync(lock, "999999999")
+    expect(readdirSync(directory)).toEqual([])
+
+    leave(5590)
     const other = recordingRunner((line) => (line.endsWith("avd name") ? "someone\r\nOK" : ""))
     await expect(
       withAndroidEmulator(
@@ -581,7 +588,25 @@ describe("withAndroidEmulator", () => {
         vi.fn(),
       ),
     ).rejects.toThrow("port 5590 is taken")
-    expect(other.lines.some((line) => line.includes("kill"))).toBe(false)
+    expect(other.lines.some((line) => line.endsWith("emu kill"))).toBe(false)
+
+    const unrelated = recordingRunner(answers)
+    await expect(
+      withAndroidEmulator(
+        options,
+        { ...deps(unrelated.runner, fakeEmulator()), portInUse: async (port) => port === 5099 },
+        vi.fn(),
+      ),
+    ).rejects.toThrow("port 5099 is taken")
+    expect(unrelated.lines).toEqual([])
+  })
+
+  it("remembers the adb server it could not stop", async () => {
+    const { runner } = recordingRunner((line) => (line.endsWith("kill-server") ? 1 : answers(line)))
+    await expect(
+      withAndroidEmulator(options, deps(runner, fakeEmulator()), async () => "done"),
+    ).rejects.toThrow("1 cleanup failed")
+    expect(readdirSync(directory)).toEqual(["store-capture-port-5099.lock"])
   })
 
   it("leaves the other scenes alone when it is cancelled while it waits", async () => {
@@ -618,7 +643,7 @@ describe("withAndroidEmulator", () => {
       line.endsWith("dumpsys window") ? `  mCurrentFocus=Window{1a u0 ${focus}\n` : answers(line),
     )
     await withAndroidEmulator(
-      { ...options, env: { ANDROID_ADB_SERVER_ADDRESS: "elsewhere" } },
+      { ...options, env: { ANDROID_ADB_SERVER_ADDRESS: "elsewhere", ADBHOST: "elsewhere" } },
       deps(runner, fakeEmulator()),
       async (device) => {
         expect(await device.isShowingApp()).toBe(true)
@@ -627,8 +652,9 @@ describe("withAndroidEmulator", () => {
       },
     )
     for (const command of runs) {
-      expect(command?.env).toMatchObject({ ADB_USB: "0", ADB_MDNS: "0" })
+      expect(command?.env).toMatchObject({ ADB_USB: "0", ADB_MDNS: "0", ADB_EMU: "0" })
       expect(command?.env).not.toHaveProperty("ANDROID_ADB_SERVER_ADDRESS")
+      expect(command?.env).not.toHaveProperty("ADBHOST")
     }
   })
 

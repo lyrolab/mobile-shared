@@ -127,33 +127,55 @@ export async function withAndroidEmulator<T>(
     ADB_USB: "0",
     ADB_MDNS: "0",
     ADB_MDNS_AUTO_CONNECT: "0",
-    ADB_LOCAL_TRANSPORT_MAX_PORT: "5554",
+    ADB_EMU: "0",
   }
-  // Both would win over the port, and could name another machine.
-  const { ADB_SERVER_SOCKET: _, ANDROID_ADB_SERVER_ADDRESS: __, ...env } = merged
+  // Each of these could name another machine.
+  const {
+    ADB_SERVER_SOCKET: _socket,
+    ANDROID_ADB_SERVER_ADDRESS: _address,
+    ADBHOST: _host,
+    ...env
+  } = merged
   const adbCommand = options.adb ?? "adb"
   const server = ["-P", String(adbServerPort)]
   const serial = `emulator-${port}`
 
   return withSession(deps.runner, async (session) => {
-    const lock = await takeLock(join(lockDirectory, `store-capture-port-${port}.lock`))
-    session.onEnd(lock.release)
-    if (lock.isTakenOver && (await portInUse(port))) {
-      // The capture that held the lock was killed: its emulator still runs, unless the name differs.
-      const console = ["-s", serial, "emu"]
-      const name = await session.run(adbCommand, [...server, ...console, "avd", "name"], { env })
-      if (name.stdout.split(/\r?\n/)[0] === options.avd)
-        await session.runWhole(adbCommand, [...server, ...console, "kill"], { env })
-      const deadline = now() + 15_000
-      while ((await portInUse(port)) && now() < deadline) await sleep(500)
+    /**
+     * Holds a port until what listens on it has stopped: a lock that stays behind tells the next
+     * capture that this one left something there.
+     */
+    const claim = async (claimed: number, reclaim: () => Promise<unknown>) => {
+      const lock = await takeLock(join(lockDirectory, `store-capture-port-${claimed}.lock`))
+      if (lock.isTakenOver && (await portInUse(claimed))) {
+        await reclaim()
+        const deadline = now() + 15_000
+        while ((await portInUse(claimed)) && now() < deadline) await sleep(500)
+      }
+      if (await portInUse(claimed)) {
+        if (!lock.isTakenOver) await lock.release()
+        throw new Error(`port ${claimed} is taken by another program`)
+      }
+      return lock
     }
-    if (lock.isTakenOver && (await portInUse(adbServerPort)))
-      await session.runWhole(adbCommand, [...server, "kill-server"], { env })
-    for (const taken of [adbServerPort, port])
-      if (await portInUse(taken)) throw new Error(`port ${taken} is taken by another program`)
-
-    session.throwIfCancelled()
-    session.onEnd((run) => run(adbCommand, [...server, "kill-server"], { env }))
+    const killServer = [...server, "kill-server"]
+    const serverLock = await claim(adbServerPort, () =>
+      session.runWhole(adbCommand, killServer, { env }),
+    )
+    session.onEnd(async (run) => {
+      await run(adbCommand, killServer, { env })
+      await serverLock.release()
+    })
+    const emulatorLock = await claim(port, async () => {
+      const console = [...server, "-s", serial, "emu"]
+      const name = await session.run(adbCommand, [...console, "avd", "name"], { env })
+      if (name.stdout.split(/\r?\n/)[0] === options.avd)
+        await session.runWhole(adbCommand, [...console, "kill"], { env })
+    })
+    let hasStarted = false
+    session.onEnd(async () => {
+      if (!hasStarted) await emulatorLock.release()
+    })
     await session.run(adbCommand, [...server, "start-server"], { env })
 
     const emulator = startEmulator(
@@ -172,6 +194,7 @@ export async function withAndroidEmulator<T>(
       ],
       env,
     )
+    hasStarted = true
     // Once this emulator is gone, its serial can be the one of another.
     const throwIfGone = () => {
       session.throwIfCancelled()
@@ -190,12 +213,13 @@ export async function withAndroidEmulator<T>(
     const shell = (...args: string[]) => adb("shell", ...args)
     session.onEnd(async () => {
       for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-        if (emulator.exited()) return
+        if (emulator.exited()) break
         emulator.stop(signal)
         const deadline = now() + 15_000
         while (!emulator.exited() && now() < deadline) await sleep(500)
       }
       if (!emulator.exited()) throw new Error("the emulator does not stop")
+      await emulatorLock.release()
     })
 
     const deadline = now() + (options.bootTimeoutMs ?? 300_000)
@@ -211,7 +235,7 @@ export async function withAndroidEmulator<T>(
         "sys.boot_completed",
       ).catch(() => undefined)
       if (answer?.stdout.trim() === "1") break
-      await sleep(2000)
+      await sleep(Math.min(2000, Math.max(0, deadline - now())))
     }
     const avd = await adb("emu", "avd", "name")
     if (avd.stdout.split(/\r?\n/)[0] !== options.avd)

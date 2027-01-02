@@ -586,6 +586,8 @@ The app is told which scene to open and reports when it is ready:
 
 `status` is `opening`, `ready` or `failed`. Anything in `problems` (a request without a fixture, for example) fails the capture of that scene. Any other field is kept: the report is saved beside the image.
 
+On iOS, nothing outside the app can tell that a system prompt covers it. Ask for no permission in a capture, and report a problem when `AppState` leaves `active` once the scene is ready.
+
 - **iOS:** read the scene with `Settings.get(sceneArgument)` from `react-native`, and write the report to `reportFile` in the Documents folder.
 - **Android:** read the scene from the deep link, and log the report on one line after `reportPrefix`.
 
